@@ -1,7 +1,1 @@
-- Full screen pins the prompt you scrolled past on top; a click takes you back to it
-- Scrolling away shows **Jump to bottom**, or **N new messages** with a divider when replies arrive, and `Ctrl+End` brings you back
-- Text can be selected with the mouse, a word with a double click and a line with a triple click, and it is copied when you let go; `Ctrl+C` copies it too
-- **Copy on select** and **Auto-scroll** in `/config`, as in Claude Code
-- The wheel scrolls with Claude Code's acceleration, `PageUp` and `PageDown` move half a screen, `Ctrl+Home` goes to the top, and dragging past the edge keeps scrolling
-- A folded tool result lights up under the mouse and opens on a shaded block
-- A click on a link opens it
+- A click on a file link opens its folder instead of the file, so a link can never run a program
