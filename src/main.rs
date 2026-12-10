@@ -22,7 +22,7 @@ use anyhow::Error;
 use clap::{Parser, Subcommand};
 use tokio::runtime::Runtime;
 
-use crate::app::{Fixed, Open};
+use crate::app::{Chosen, Fixed, Open};
 use crate::cli::Printer;
 use crate::config::Config;
 use crate::registry::Launch;
@@ -57,6 +57,10 @@ struct Cli {
     fullscreen: bool,
     #[arg(long, conflicts_with = "fullscreen", help = "Keep the conversation in the terminal's own scrollback")]
     classic: bool,
+    #[arg(long, value_name = "ID", help = "Start new sessions in this mode when the agent offers it")]
+    mode: Option<String>,
+    #[arg(long = "option", value_name = "ID=VALUE", value_parser = variable, help = "Start new sessions with this option when the agent offers it")]
+    options: Vec<(String, String)>,
     #[arg(last = true, value_name = "COMMAND", help = "Run any ACP agent command, without the registry")]
     run: Vec<String>,
 }
@@ -108,7 +112,7 @@ enum AgentAction {
 }
 
 fn variable(text: &str) -> Result<(String, String), String> {
-    text.split_once('=').map(|(key, value)| (key.to_owned(), value.to_owned())).ok_or_else(|| format!("{text} is not KEY=VALUE"))
+    text.split_once('=').map(|(key, value)| (key.to_owned(), value.to_owned())).ok_or_else(|| format!("{text} is not ID=VALUE"))
 }
 
 fn main() -> ExitCode {
@@ -148,7 +152,7 @@ fn main() -> ExitCode {
     let outcome = current_dir()
         .map(|folder| acp::absolute(cli.cwd.unwrap_or(folder)))
         .map_err(Error::from)
-        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, &config, fixed)))
+        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, &config, fixed, Chosen { mode: cli.mode, options: cli.options })))
         .map(|()| ExitCode::SUCCESS);
     cli::result(&printer, outcome)
 }

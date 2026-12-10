@@ -146,6 +146,18 @@ pub struct Fixed {
     pub screen: bool,
 }
 
+#[derive(Default)]
+pub struct Chosen {
+    pub mode: Option<String>,
+    pub options: Vec<(String, String)>,
+}
+
+impl Chosen {
+    fn given(&self) -> bool {
+        self.mode.is_some() || !self.options.is_empty()
+    }
+}
+
 type Origin = Option<(usize, usize)>;
 
 struct Turn {
@@ -223,6 +235,7 @@ pub struct App {
     title: Option<String>,
     fresh: bool,
     fixed: Fixed,
+    chosen: Chosen,
     auto_updates: bool,
     copy_on_select: bool,
     auto_scroll: bool,
@@ -230,7 +243,17 @@ pub struct App {
     show_thinking: bool,
 }
 
-pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme, fullscreen: bool, config: &Config, fixed: Fixed) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub async fn run(
+    launch: Option<Launch>,
+    open: Open,
+    cwd: PathBuf,
+    theme: Theme,
+    fullscreen: bool,
+    config: &Config,
+    fixed: Fixed,
+    chosen: Chosen,
+) -> Result<()> {
     let auto_updates = config.auto_updates;
     let (tx, rx) = mpsc::unbounded_channel();
     let screen = Screen::enter(theme, fullscreen)?;
@@ -285,6 +308,7 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         title: None,
         fresh: false,
         fixed,
+        chosen,
         auto_updates,
         copy_on_select: config.copy_on_select,
         auto_scroll: config.auto_scroll,
@@ -985,9 +1009,11 @@ impl App {
         let Some(agent) = self.agent.clone() else { return };
         self.fresh_chat();
         let Some(id) = resume else {
-            let defaults = config::load_defaults(&self.defaults_key());
-            self.modes = defaults.modes;
-            self.options = defaults.options;
+            if !self.chosen.given() {
+                let defaults = config::load_defaults(&self.defaults_key());
+                self.modes = defaults.modes;
+                self.options = defaults.options;
+            }
             self.fresh = true;
             return;
         };
@@ -1010,7 +1036,34 @@ impl App {
         info.map(|info| info.name.clone()).or_else(|| self.launch.as_ref().map(|launch| launch.id.clone())).unwrap_or_default()
     }
 
+    fn apply_chosen(&mut self) {
+        if let Some(wanted) = self.chosen.mode.clone() {
+            let offered = self.modes.as_ref().filter(|modes| modes.available_modes.iter().any(|mode| mode.id.0.as_ref() == wanted));
+            match offered {
+                Some(modes) if modes.current_mode_id.0.as_ref() != wanted => self.set_mode(SessionModeId::new(wanted)),
+                Some(_) => {}
+                None => {
+                    let option = self.option(&SessionConfigOptionCategory::Mode).map(|option| option.id.0.to_string());
+                    if let Some(id) = option {
+                        self.chosen.options.push((id, wanted));
+                    }
+                }
+            }
+        }
+        for (id, value) in self.chosen.options.clone() {
+            let Some(option) = self.options.iter().find(|option| option.id.0.as_ref() == id) else { continue };
+            let offered = choices(option).iter().any(|choice| choice.value.0.as_ref() == value);
+            let differs = current(option).is_none_or(|(_, choice, _)| choice.value.0.as_ref() != value);
+            if offered && differs {
+                self.set_option(option.id.clone(), SessionConfigValueId::new(value));
+            }
+        }
+    }
+
     fn save_defaults(&self) {
+        if self.chosen.given() {
+            return;
+        }
         let defaults = config::Defaults { modes: self.modes.clone(), options: self.options.clone() };
         config::save_defaults(&self.defaults_key(), &defaults);
     }
@@ -1062,8 +1115,10 @@ impl App {
                                 self.apply(update);
                             }
                         }
-                        if let Some((modes, options)) = wanted {
-                            self.carry(modes, options);
+                        match wanted {
+                            Some(_) if self.chosen.given() => self.apply_chosen(),
+                            Some((modes, options)) => self.carry(modes, options),
+                            None => {}
                         }
                         self.save_defaults();
                         self.flush_queue();

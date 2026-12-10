@@ -80,6 +80,8 @@ when an update is waiting for the next start, and `cconnect-acp update` does it 
 | `--fullscreen` | Use the whole screen, with the prompt pinned at the bottom |
 | `--classic` | Keep the conversation in the terminal's own scrollback, whatever the config says |
 | `--theme <theme>` | One of Claude Code's themes: `dark`, `light`, `dark-daltonized`, `light-daltonized`, `dark-ansi` or `light-ansi` |
+| `--mode <id>` | Start new sessions in this mode when the agent offers it, as Claude Code's `--permission-mode` |
+| `--option <id>=<value>` | Start new sessions with this option, such as the model, when the agent offers it; repeat it for several |
 
 `--fullscreen`, `--classic` and `--theme` fix that setting for the run, so `/tui` and `/theme` leave
 it alone, the way a program that launches cconnect-acp expects.
