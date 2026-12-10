@@ -10,7 +10,8 @@ const DISPLAY_WEIGHT: f64 = 2.0;
 const PART_WEIGHT: f64 = 2.0;
 const ALIAS_WEIGHT: f64 = 2.0;
 const DISPLAY_PART_WEIGHT: f64 = 1.0;
-const TOTAL_WEIGHT: f64 = NAME_WEIGHT + DISPLAY_WEIGHT + PART_WEIGHT + ALIAS_WEIGHT + DISPLAY_PART_WEIGHT;
+const DESCRIPTION_WEIGHT: f64 = 0.5;
+const TOTAL_WEIGHT: f64 = NAME_WEIGHT + DISPLAY_WEIGHT + PART_WEIGHT + ALIAS_WEIGHT + DISPLAY_PART_WEIGHT + DESCRIPTION_WEIGHT;
 const SCORE_GAP: f64 = 0.1;
 const SEPARATORS: [char; 3] = [':', '_', '-'];
 
@@ -35,11 +36,20 @@ fn field_norm(value: &str) -> f64 {
     (1000.0 / tokens.sqrt()).round() / 1000.0
 }
 
-fn score(fuse: &Fuse, query: &str, name: &str) -> Option<f64> {
+fn words(description: &str) -> Vec<String> {
+    description
+        .split(' ')
+        .map(|word| word.to_lowercase().chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn score(fuse: &Fuse, query: &str, name: &str, description: &str) -> Option<f64> {
     let pattern = fuse.create_pattern(query);
     let fields = [(name.to_owned(), NAME_WEIGHT), (name.to_owned(), DISPLAY_WEIGHT)]
         .into_iter()
-        .chain(parts(name).into_iter().map(|part| (part, PART_WEIGHT)));
+        .chain(parts(name).into_iter().map(|part| (part, PART_WEIGHT)))
+        .chain(words(description).into_iter().map(|word| (word, DESCRIPTION_WEIGHT)));
     let mut total = 1.0;
     let mut matched = false;
     for (value, weight) in fields {
@@ -52,17 +62,17 @@ fn score(fuse: &Fuse, query: &str, name: &str) -> Option<f64> {
     matched.then_some(total)
 }
 
-pub fn search<'a>(query: &str, names: impl Iterator<Item = &'a str>) -> Vec<usize> {
+pub fn search<'a>(query: &str, commands: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
-        return (0..names.count()).collect();
+        return (0..commands.count()).collect();
     }
     let fuse = fuse();
-    let mut found: Vec<Found> = names
+    let mut found: Vec<Found> = commands
         .enumerate()
-        .filter_map(|(index, name)| {
+        .filter_map(|(index, (name, description))| {
             let lower = name.to_lowercase();
-            score(&fuse, &query, &lower).map(|score| Found {
+            score(&fuse, &query, &lower, description).map(|score| Found {
                 index,
                 score,
                 prefix: lower.starts_with(&query).then_some(lower.len()),

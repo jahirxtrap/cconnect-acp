@@ -324,3 +324,20 @@ pub fn truncate(text: &str, width: usize) -> String {
     out.push('…');
     out
 }
+
+pub fn truncate_start(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for character in text.chars().rev() {
+        let size = character.width().unwrap_or(0);
+        if used + size + 1 > width {
+            break;
+        }
+        kept.push(character);
+        used += size;
+    }
+    iter::once('…').chain(kept.into_iter().rev()).collect()
+}

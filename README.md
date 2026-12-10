@@ -98,7 +98,8 @@ it alone, the way a program that launches cconnect-acp expects.
 | `Esc` | Stop the turn; queued messages come back to the box |
 | `Shift+Tab` | Next session mode |
 | `Ctrl+O` | Expand or collapse tool output, and thoughts when they are shown |
-| A click, in full screen | Expand or collapse that tool result |
+| A click, in full screen | Expand or collapse that tool result, move the cursor in the box, or fill in a suggestion |
+| Pointing at a suggestion, in full screen | Highlight it for `Enter` and `Tab` |
 | A drag, double or triple click, in full screen | Select text, a word or a line; it is copied when you let go |
 | `Ctrl+C`, `Ctrl+Shift+C` with a selection | Copy it; `Esc` clears it and `Shift` with the arrows extends it |
 | `↑` `↓` | Move through the message, then through what you sent |

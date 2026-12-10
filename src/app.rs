@@ -226,6 +226,7 @@ pub struct App {
     frame_sticky: Option<usize>,
     frame_pill: Option<(usize, usize)>,
     frame_menu: Vec<(usize, usize)>,
+    frame_field: Option<(usize, usize)>,
     anchor: Option<usize>,
     opened: HashSet<usize>,
     quit: bool,
@@ -329,6 +330,7 @@ pub async fn run(
         frame_sticky: None,
         frame_pill: None,
         frame_menu: Vec::new(),
+        frame_field: None,
         anchor: None,
         opened: HashSet::new(),
         quit: false,
@@ -440,7 +442,13 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) => self.drag(column, row),
             MouseEventKind::Up(MouseButton::Left) => self.release(column, row),
             MouseEventKind::Down(_) => self.clicks.forget(),
-            MouseEventKind::Moved => self.hover = self.target(column, row),
+            MouseEventKind::Moved => {
+                self.hover = self.target(column, row);
+                let item = self.frame_menu.iter().find(|(shown, _)| *shown == row).map(|(_, item)| *item);
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.hover = item;
+                }
+            }
             MouseEventKind::ScrollUp => self.wheel(-1),
             MouseEventKind::ScrollDown => self.wheel(1),
             _ => {}
@@ -471,6 +479,11 @@ impl App {
                 menu.pick(item);
             }
             return self.complete(false);
+        }
+        if let Some(line) = self.frame_field.and_then(|(first, count)| (first..first + count).contains(&row).then(|| row - first)) {
+            self.selection = None;
+            self.editor.place(line, column, self.screen.width);
+            return self.refresh_menu();
         }
         self.selection = None;
         let count = self.clicks.press(column, row);
@@ -1008,9 +1021,10 @@ impl App {
     fn open_session(&mut self, resume: Option<SessionId>) {
         let Some(agent) = self.agent.clone() else { return };
         self.fresh_chat();
+        let defaults = config::load_defaults(&self.defaults_key());
+        self.commands = defaults.commands;
         let Some(id) = resume else {
             if !self.chosen.given() {
-                let defaults = config::load_defaults(&self.defaults_key());
                 self.modes = defaults.modes;
                 self.options = defaults.options;
             }
@@ -1061,11 +1075,11 @@ impl App {
     }
 
     fn save_defaults(&self) {
-        if self.chosen.given() {
-            return;
-        }
-        let defaults = config::Defaults { modes: self.modes.clone(), options: self.options.clone() };
-        config::save_defaults(&self.defaults_key(), &defaults);
+        let key = self.defaults_key();
+        let kept = config::load_defaults(&key);
+        let (modes, options) = if self.chosen.given() { (kept.modes, kept.options) } else { (self.modes.clone(), self.options.clone()) };
+        let commands = if self.commands.is_empty() { kept.commands } else { self.commands.clone() };
+        config::save_defaults(&key, &config::Defaults { modes, options, commands });
     }
 
     fn list_sessions(&mut self) {
@@ -1232,7 +1246,10 @@ impl App {
 
     fn apply(&mut self, update: SessionUpdate) {
         match update {
-            SessionUpdate::AvailableCommandsUpdate(update) => self.commands = update.available_commands,
+            SessionUpdate::AvailableCommandsUpdate(update) => {
+                self.commands = update.available_commands;
+                self.save_defaults();
+            }
             SessionUpdate::CurrentModeUpdate(update) => {
                 if let Some(modes) = &mut self.modes {
                     modes.current_mode_id = update.current_mode_id;
@@ -1870,14 +1887,14 @@ impl App {
             let choices = self.argument_choices(&command);
             let widest = choices.iter().map(|item| item.name.width()).max().unwrap_or(0);
             let lower = typed.to_lowercase();
-            let items: Vec<Suggestion> = choices.into_iter().filter(|item| item.name.to_lowercase().starts_with(&lower)).collect();
-            let kept = self.menu.as_ref().filter(|menu| menu.start == start && menu.arguments);
-            let (selected, active) = kept.map_or((0, false), |menu| (menu.selected, menu.active));
-            self.menu = (!items.is_empty()).then(|| Menu {
-                selected: selected.min(items.len() - 1),
-                active,
-                ..Menu::new(items, start, widest, &typed, true)
-            });
+            let items: Vec<Suggestion> = choices
+                .into_iter()
+                .filter(|item| {
+                    let name = item.name.to_lowercase();
+                    name.starts_with(&lower) && name != lower
+                })
+                .collect();
+            self.menu = (!items.is_empty()).then(|| Menu::new(items, start, widest, &typed, true, false));
             return;
         }
         let Some((start, token)) = self.editor.token() else {
@@ -1888,7 +1905,7 @@ impl App {
             Some(name) => {
                 let all = self.all_commands();
                 let widest = all.iter().map(|item| item.name.width()).max().unwrap_or(0);
-                (command_search::search(name, all.iter().map(|item| &item.name[1..])).into_iter().map(|index| all[index].clone()).collect(), widest)
+                (command_search::search(name, all.iter().map(|item| (&item.name[1..], item.description.as_str()))).into_iter().map(|index| all[index].clone()).collect(), widest)
             }
             None => {
                 let items: Vec<Suggestion> = files::matching(&self.files, &token[1..])
@@ -1900,8 +1917,9 @@ impl App {
             }
         };
         let query = token[1..].to_owned();
-        let selected = self.menu.as_ref().filter(|menu| menu.start == start && !menu.arguments).map_or(0, |menu| menu.selected);
-        self.menu = (!items.is_empty()).then(|| Menu { selected: selected.min(items.len() - 1), ..Menu::new(items, start, widest, &query, false) });
+        let lower = query.to_lowercase();
+        let leads = items.first().is_some_and(|item| item.name[1..].to_lowercase().starts_with(&lower));
+        self.menu = (!items.is_empty()).then(|| Menu::new(items, start, widest, &query, false, leads));
     }
 
     fn argument_context(&self) -> Option<(usize, String, String)> {
@@ -2187,7 +2205,12 @@ impl App {
         frame.resize(viewport, Line::blank());
         self.frame_sticky = None;
         self.frame_pill = None;
-        let prompt_top = bottom.iter().position(|line| *line == rule(width, Some(Role::PromptBorder))).map(|row| viewport + row);
+        let border = rule(width, Some(Role::PromptBorder));
+        let prompt_top = bottom.iter().position(|line| *line == border).map(|row| viewport + row);
+        self.frame_field = prompt_top.and_then(|top| {
+            let rows = bottom.iter().skip(top - viewport + 1).position(|line| *line == border)?;
+            (cursor.is_some() && rows > 0).then_some((top + 1, rows))
+        });
         if self.menu.is_none() && self.top.is_some() && viewport > 0 {
             if let Some((row, text)) = self.sticky(start) {
                 frame[0] = sticky_line(&text, width, self.hover == Some(Target::Sticky));

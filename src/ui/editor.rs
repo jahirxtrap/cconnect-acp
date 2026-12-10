@@ -215,39 +215,56 @@ impl Editor {
         (lines, cursor)
     }
 
+    pub fn place(&mut self, line: usize, column: usize, width: usize) {
+        let (rows, stops) = self.layout(width);
+        let line = line.min(rows.len().saturating_sub(1));
+        let column = column.saturating_sub(HANG.len());
+        if let Some(&(offset, _, _)) = stops.iter().rfind(|(_, row, at)| *row == line && *at <= column) {
+            self.cursor = offset;
+        }
+    }
+
+    fn layout(&self, width: usize) -> (Vec<String>, Vec<(usize, usize, usize)>) {
+        let available = width.saturating_sub(HANG.len()).max(1);
+        let mut rows = Vec::new();
+        let mut stops = Vec::new();
+        let mut current = String::new();
+        let mut used = 0;
+        for (index, character) in self.text.char_indices().chain(std::iter::once((self.text.len(), ' '))) {
+            let size = if character == '\n' { 0 } else { character.width().unwrap_or(0) };
+            if used + size > available {
+                rows.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            stops.push((index, rows.len(), used));
+            if index == self.text.len() {
+                break;
+            }
+            if character == '\n' {
+                rows.push(std::mem::take(&mut current));
+                used = 0;
+                continue;
+            }
+            current.push(character);
+            used += size;
+        }
+        rows.push(current);
+        (rows, stops)
+    }
+
     fn plain_lines(&self, width: usize, placeholder: Option<&str>) -> (Vec<Line>, (usize, usize)) {
         let margin = HANG.len();
         if self.text.is_empty() {
             let hint = Span::new(placeholder.unwrap_or_default(), Style::new().dim());
             return (vec![Line::new(vec![Span::plain(PROMPT), hint])], (0, margin));
         }
-        let available = width.saturating_sub(margin).max(1);
-        let mut lines = Vec::new();
-        let mut prefix = PROMPT;
-        let mut current = String::new();
-        let mut used = 0;
-        let mut cursor = (0, margin);
-        for (index, character) in self.text.char_indices().chain(std::iter::once((self.text.len(), ' '))) {
-            let size = if character == '\n' { 0 } else { character.width().unwrap_or(0) };
-            if used + size > available {
-                lines.push(Line::new(vec![Span::plain(prefix), Span::plain(std::mem::take(&mut current))]));
-                (prefix, used) = (HANG, 0);
-            }
-            if index == self.cursor {
-                cursor = (lines.len(), margin + used);
-            }
-            if index == self.text.len() {
-                break;
-            }
-            if character == '\n' {
-                lines.push(Line::new(vec![Span::plain(prefix), Span::plain(std::mem::take(&mut current))]));
-                (prefix, used) = (HANG, 0);
-                continue;
-            }
-            current.push(character);
-            used += size;
-        }
-        lines.push(Line::new(vec![Span::plain(prefix), Span::plain(current)]));
+        let (rows, stops) = self.layout(width);
+        let cursor = stops.iter().find(|(offset, _, _)| *offset == self.cursor).map_or((0, margin), |&(_, row, at)| (row, margin + at));
+        let lines = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| Line::new(vec![Span::plain(if index == 0 { PROMPT } else { HANG }), Span::plain(text)]))
+            .collect();
         (lines, cursor)
     }
 }

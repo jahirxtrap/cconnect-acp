@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use agent_client_protocol_schema::v1::{SessionConfigOption, SessionModeState};
+use agent_client_protocol_schema::v1::{AvailableCommand, SessionConfigOption, SessionModeState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -72,6 +72,8 @@ pub fn updates_dir() -> Result<PathBuf> {
 pub struct Defaults {
     pub modes: Option<SessionModeState>,
     pub options: Vec<SessionConfigOption>,
+    #[serde(default)]
+    pub commands: Vec<AvailableCommand>,
 }
 
 fn defaults_file(agent: &str) -> Option<PathBuf> {
