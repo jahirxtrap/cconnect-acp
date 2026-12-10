@@ -36,7 +36,7 @@ use crate::registry::{self, Entry, Launch};
 use crate::update;
 use crate::ui::command_search;
 use crate::ui::dialog::{Choice, Dialog};
-use crate::ui::editor::{Editor, rule};
+use crate::ui::editor::{Editor, named_rule, rule};
 use crate::ui::menu::{Menu, Suggestion};
 use crate::ui::screen::{Cursor, Screen, Wipe};
 use crate::ui::scroll::{Clicks, Point, Selection, Unit, Wheel};
@@ -150,6 +150,13 @@ pub struct Fixed {
 pub struct Chosen {
     pub mode: Option<String>,
     pub options: Vec<(String, String)>,
+    pub name: Option<String>,
+}
+
+struct Bottom {
+    lines: Vec<Line>,
+    cursor: Cursor,
+    field: Option<(usize, usize)>,
 }
 
 impl Chosen {
@@ -234,6 +241,7 @@ pub struct App {
     effort_seen: Option<String>,
     effort_until: Option<Deadline>,
     title: Option<String>,
+    name: Option<String>,
     fresh: bool,
     fixed: Fixed,
     chosen: Chosen,
@@ -307,6 +315,7 @@ pub async fn run(
         effort_seen: None,
         effort_until: None,
         title: None,
+        name: None,
         fresh: false,
         fixed,
         chosen,
@@ -827,6 +836,7 @@ impl App {
         self.chat.clear();
         self.opened.clear();
         self.title = None;
+        self.name = None;
         self.fresh = false;
         self.session = None;
         self.modes = None;
@@ -1021,6 +1031,7 @@ impl App {
     fn open_session(&mut self, resume: Option<SessionId>) {
         let Some(agent) = self.agent.clone() else { return };
         self.fresh_chat();
+        self.name = self.chosen.name.take();
         let defaults = config::load_defaults(&self.defaults_key());
         self.commands = defaults.commands;
         let Some(id) = resume else {
@@ -2053,7 +2064,7 @@ impl App {
         top.into_iter().chain(welcome::header(&agent, &self.cwd_label, width)).collect()
     }
 
-    fn bottom(&self, width: usize, height: usize) -> (Vec<Line>, Cursor) {
+    fn bottom(&self, width: usize, height: usize) -> Bottom {
         let mut lines = vec![Line::blank()];
         if let Some(activity) = self.activity().filter(|_| !matches!(self.dialog, Some((_, Pending::Permission(..))))) {
             lines.push(spinner(self.frame, &activity));
@@ -2068,21 +2079,21 @@ impl App {
         }
         if let Some((dialog, _)) = &self.dialog {
             lines.extend(dialog.lines(width, height.saturating_sub(lines.len())));
-            return (lines, None);
+            return Bottom { lines, cursor: None, field: None };
         }
         if let Some(form) = self.form.as_ref().filter(|_| self.panel.is_some()) {
             let (field, cursor) = form.lines(width);
             let cursor = cursor.map(|(row, column)| (lines.len() + row, column));
             lines.extend(field);
-            return (lines, cursor);
+            return Bottom { lines, cursor, field: None };
         }
         if let Some(panel) = &self.panel {
             lines.extend(panel.lines(width, height.saturating_sub(lines.len()), self.screen.fullscreen));
-            return (lines, None);
+            return Bottom { lines, cursor: None, field: None };
         }
         if let Some(settings) = &self.settings {
             lines.extend(settings.lines(width, height.saturating_sub(lines.len()), self.screen.fullscreen));
-            return (lines, None);
+            return Bottom { lines, cursor: None, field: None };
         }
         let model = self.model_name();
         let status = Status { model: model.as_deref(), ..self.status() };
@@ -2095,7 +2106,8 @@ impl App {
             }
             lines.push(line);
         }
-        lines.push(rule(width, Some(Role::PromptBorder)));
+        let top = lines.len();
+        lines.push(self.name.as_deref().map_or_else(|| rule(width, Some(Role::PromptBorder)), |name| named_rule(width, name)));
         let placeholder = match (&self.launch, self.chat.entries.iter().any(|entry| matches!(entry.item, Item::User(_)))) {
             (None, _) => Some(AGENT_PLACEHOLDER),
             (Some(_), false) => Some(PLACEHOLDER),
@@ -2107,6 +2119,7 @@ impl App {
         let hint = typed.strip_suffix(' ').filter(|bare| command > 0 && *bare == word).and_then(|bare| self.argument_hint(bare));
         let (field, (row, column)) = self.editor.lines(width, placeholder, command, hint.as_deref());
         let cursor = Some((lines.len() + row, column));
+        let rows = field.len();
         lines.extend(field);
         lines.push(rule(width, Some(Role::PromptBorder)));
         match &self.menu {
@@ -2116,7 +2129,7 @@ impl App {
             }
             _ => lines.extend(status.lines(width, self.screen.fullscreen)),
         }
-        (lines, cursor)
+        Bottom { lines, cursor, field: Some((top, rows)) }
     }
 
     fn window_title(&self) -> String {
@@ -2124,7 +2137,7 @@ impl App {
             Some(_) => TITLE_GLYPHS[self.frame * TICK.as_millis() as usize / TITLE_STEP % TITLE_GLYPHS.len()],
             None => TITLE_IDLE,
         };
-        format!("{glyph} {}", self.title.as_deref().unwrap_or(NAME))
+        format!("{glyph} {}", self.name.as_deref().or(self.title.as_deref()).unwrap_or(NAME))
     }
 
     fn draw(&mut self) -> Result<()> {
@@ -2160,7 +2173,7 @@ impl App {
                 live.extend(block.lines);
             }
         }
-        let (bottom, cursor) = self.bottom(width, height);
+        let Bottom { lines: bottom, cursor, field } = self.bottom(width, height);
         if !self.screen.fullscreen {
             let cursor = cursor.map(|(row, column)| (live.len() + row, column));
             live.extend(bottom);
@@ -2205,12 +2218,8 @@ impl App {
         frame.resize(viewport, Line::blank());
         self.frame_sticky = None;
         self.frame_pill = None;
-        let border = rule(width, Some(Role::PromptBorder));
-        let prompt_top = bottom.iter().position(|line| *line == border).map(|row| viewport + row);
-        self.frame_field = prompt_top.and_then(|top| {
-            let rows = bottom.iter().skip(top - viewport + 1).position(|line| *line == border)?;
-            (cursor.is_some() && rows > 0).then_some((top + 1, rows))
-        });
+        let prompt_top = field.map(|(top, _)| viewport + top);
+        self.frame_field = field.map(|(top, rows)| (viewport + top + 1, rows));
         if self.menu.is_none() && self.top.is_some() && viewport > 0 {
             if let Some((row, text)) = self.sticky(start) {
                 frame[0] = sticky_line(&text, width, self.hover == Some(Target::Sticky));

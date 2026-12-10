@@ -58,6 +58,8 @@ struct Cli {
     fullscreen: bool,
     #[arg(long, conflicts_with = "fullscreen", help = "Keep the conversation in the terminal's own scrollback")]
     classic: bool,
+    #[arg(short = 'n', long, value_name = "NAME", help = "Set a display name for this session, shown in the prompt box and terminal title")]
+    name: Option<String>,
     #[arg(long, value_name = "ID", help = "Start new sessions in this mode when the agent offers it")]
     mode: Option<String>,
     #[arg(long = "option", value_name = "ID=VALUE", value_parser = variable, help = "Start new sessions with this option when the agent offers it")]
@@ -153,7 +155,7 @@ fn main() -> ExitCode {
     let outcome = current_dir()
         .map(|folder| acp::absolute(cli.cwd.unwrap_or(folder)))
         .map_err(Error::from)
-        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, &config, fixed, Chosen { mode: cli.mode, options: cli.options })))
+        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, &config, fixed, Chosen { mode: cli.mode, options: cli.options, name: cli.name })))
         .map(|()| ExitCode::SUCCESS);
     cli::result(&printer, outcome)
 }

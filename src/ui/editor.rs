@@ -1,11 +1,12 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::style::{Role, Style};
-use super::text::{Line, Span};
+use super::text::{Line, Span, truncate};
 
 const PROMPT: &str = "❯\u{a0}";
 const HANG: &str = "  ";
+const NAME_MARGIN: usize = 6;
 
 #[derive(Default)]
 pub struct Editor {
@@ -275,4 +276,10 @@ fn offset_at(line: &str, column: usize) -> usize {
 
 pub fn rule(width: usize, role: Option<Role>) -> Line {
     Line::new(vec![Span::new("─".repeat(width), Style { fg: role, ..Style::new() })])
+}
+
+pub fn named_rule(width: usize, name: &str) -> Line {
+    let label = format!(" {} ", truncate(name, width.saturating_sub(NAME_MARGIN)));
+    let lead = width.saturating_sub(label.width() + 1);
+    Line::new(vec![Span::new(format!("{}{label}─", "─".repeat(lead)), Style::new().fg(Role::PromptBorder))])
 }
