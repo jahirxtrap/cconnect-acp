@@ -11,6 +11,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::watch;
 
+use crate::console;
+
 const DEFAULT_LIMIT: usize = 1 << 20;
 
 struct Running {
@@ -48,7 +50,9 @@ pub struct Terminals {
 
 impl Terminals {
     pub async fn create(&self, request: CreateTerminalRequest) -> Result<CreateTerminalResponse> {
-        let mut child = Command::new(&request.command)
+        let mut command = Command::new(&request.command);
+        console::apart(command.as_std_mut());
+        let mut child = command
             .args(&request.args)
             .envs(request.env.iter().map(|variable| (variable.name.clone(), variable.value.clone())))
             .current_dir(request.cwd.clone().unwrap_or_else(|| ".".into()))

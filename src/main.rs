@@ -5,6 +5,7 @@ mod chat;
 mod cli;
 mod clipboard;
 mod config;
+mod console;
 mod custom;
 mod files;
 mod registry;

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::agents_dir;
+use crate::console;
 use crate::net::{download, executable, unpack, verify};
 
 const REGISTRY_URL: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
@@ -279,7 +280,7 @@ fn install_binary(binary: &Binary, target: &Path) -> Result<Installed> {
 
 
 fn run(command: &mut Command) -> Result<()> {
-    let output = command.output().context("could not run the installer")?;
+    let output = console::apart(command).output().context("could not run the installer")?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(if output.stderr.is_empty() { &output.stdout } else { &output.stderr }).trim().to_owned();
         bail!("{message}");

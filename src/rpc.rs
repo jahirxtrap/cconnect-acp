@@ -12,6 +12,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use crate::console;
+
 const JSONRPC: &str = "2.0";
 const INTERNAL_ERROR: i64 = -32603;
 
@@ -46,7 +48,9 @@ pub struct Rpc {
 impl Rpc {
     pub fn spawn(command: &[String], cwd: &Path, env: &[(String, String)]) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>)> {
         let (program, args) = command.split_first().context("the agent command is empty")?;
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        console::apart(command.as_std_mut());
+        let mut child = command
             .args(args)
             .current_dir(cwd)
             .envs(env.iter().cloned())
