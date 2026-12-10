@@ -105,6 +105,10 @@ impl Screen {
         }
     }
 
+    pub fn raw(&mut self, text: &str) {
+        let _ = queue!(self.out, Print(text));
+    }
+
     pub fn resize(&mut self, width: u16, height: u16) {
         self.width = width as usize;
         self.height = height as usize;

@@ -3,6 +3,7 @@ mod app;
 mod catalog;
 mod chat;
 mod cli;
+mod clipboard;
 mod config;
 mod custom;
 mod files;
@@ -147,7 +148,7 @@ fn main() -> ExitCode {
     let outcome = current_dir()
         .map(|folder| acp::absolute(cli.cwd.unwrap_or(folder)))
         .map_err(Error::from)
-        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, config.auto_updates, fixed)))
+        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, &config, fixed)))
         .map(|()| ExitCode::SUCCESS);
     cli::result(&printer, outcome)
 }

@@ -96,11 +96,14 @@ it alone, the way a program that launches cconnect-acp expects.
 | `Esc` | Stop the turn; queued messages come back to the box |
 | `Shift+Tab` | Next session mode |
 | `Ctrl+O` | Expand or collapse tool output and thoughts |
-| A click, in full screen | Expand or collapse that tool result or thought |
+| A click, in full screen | Expand or collapse that tool result or thought, or open the link under it |
+| A drag, double or triple click, in full screen | Select text, a word or a line; it is copied when you let go |
+| `Ctrl+C`, `Ctrl+Shift+C` with a selection | Copy it; `Esc` clears it and `Shift` with the arrows extends it |
 | `↑` `↓` | Move through the message, then through what you sent |
 | `/` | The agent's commands and these below |
 | `@` | Suggest a file from the folder |
 | `PageUp` `PageDown`, the wheel | Scroll the conversation in full screen |
+| `Ctrl+Home` `Ctrl+End` | Jump to the top or back to the bottom in full screen |
 | `Ctrl+C` twice | Exit, printing how to resume the session |
 
 | Command | What it does |
@@ -109,7 +112,7 @@ it alone, the way a program that launches cconnect-acp expects.
 | `/resume` | Resume one of the agent's sessions |
 | `/clear` | Start a new session |
 | `/model`, `/effort`, `/mode` | Change the model, the thinking level or the mode, when the agent offers them |
-| `/config` | The settings: theme, renderer and updates |
+| `/config` | The settings: theme, renderer, copy on select, auto-scroll and updates |
 | `/theme` | Pick one of Claude Code's themes |
 | `/tui [default\|fullscreen]` | Switch the renderer without leaving |
 | `/exit` | Exit |
@@ -147,9 +150,11 @@ it alone, the way a program that launches cconnect-acp expects.
 - **Files.** `@` suggests files from the folder, skipping what `.gitignore` leaves out, and sends
   them to the agent as resource links.
 - **Two layouts.** Classic, where the conversation stays in the terminal's scrollback like Claude
-  Code, or full screen, with the box pinned at the bottom, the conversation scrolling above it and a
-  click to open a collapsed result. Every frame is drawn at once, so nothing flickers, and `/tui`
-  switches between them.
+  Code, or Claude Code's full screen: the box pinned at the bottom, the conversation scrolling above
+  it with the wheel's acceleration, the prompt you scrolled past pinned on top, **Jump to bottom**
+  or **N new messages** with their divider when you scroll away, a click to open a collapsed result
+  and mouse selection copied to the clipboard. Every frame is drawn at once, so nothing flickers,
+  and `/tui` switches between them.
 - **Light.** One native binary of a few megabytes that holds a session in about 12 MB of memory.
 
 <p align="center">
@@ -164,6 +169,8 @@ Settings live in `config.json`, which the options above override for one run:
 |---|---|---|
 | `theme` | from `COLORFGBG`, else `dark` | One of the six themes; `/theme` writes it |
 | `fullscreen` | `false` | Start in full screen; `/tui` writes it |
+| `copy_on_select` | `true` | Copy a mouse selection as soon as you let go, in full screen |
+| `auto_scroll` | `true` | Follow new messages to the bottom, in full screen |
 | `auto_updates` | `true` | Update cconnect-acp in the background when it starts |
 | `agent` | none | The agent to open when none is named; set by opening one |
 

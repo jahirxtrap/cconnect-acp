@@ -1,12 +1,7 @@
-- The six Claude Code themes, with their exact colors: `dark` and `light` in full color, their colorblind-friendly versions, and `dark-ansi` and `light-ansi` with only the 16 ANSI colors
-- Frames are drawn at once, so the screen no longer flickers, and resizing redraws it whole; the cursor is the terminal's own
-- Full screen leaves a blank row above the header, shows the thinking level for 10 seconds when it is set or changes, and a click opens or folds a tool result or a thought
-- Edits always show their diff with Claude Code's red and green rows, and only reads and searches fold into one line
-- The spinner uses Claude Code's words and glyphs, the task list sits under it with ✔ ◼ ◻, and the turn ends with the time in your system's format
-- The mode line takes each mode's own symbol and color, and the default mode shows `? for shortcuts`
-- Markdown links, bare web addresses and the file in each tool card are terminal hyperlinks
-- The window title reads `CConnect ACP`, or the session's title, with Claude Code's busy and idle marks
-- `/config`, `/theme` and `/tui` change the theme, the renderer and the updates; `--theme`, `--fullscreen` and `--classic` fix them for the run
-- `cconnect-acp agent add` and **Add custom agent** in `/agent` keep agents of your own, with their environment
-- `cconnect-acp` on its own opens the last agent you used
-- A new session is created with your first message, keeping the model and mode you used last
+- Full screen pins the prompt you scrolled past on top; a click takes you back to it
+- Scrolling away shows **Jump to bottom**, or **N new messages** with a divider when replies arrive, and `Ctrl+End` brings you back
+- Text can be selected with the mouse, a word with a double click and a line with a triple click, and it is copied when you let go; `Ctrl+C` copies it too
+- **Copy on select** and **Auto-scroll** in `/config`, as in Claude Code
+- The wheel scrolls with Claude Code's acceleration, `PageUp` and `PageDown` move half a screen, `Ctrl+Home` goes to the top, and dragging past the edge keeps scrolling
+- A folded tool result lights up under the mouse and opens on a shaded block
+- A click on a link opens it

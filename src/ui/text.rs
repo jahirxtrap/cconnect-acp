@@ -1,3 +1,4 @@
+use std::iter;
 use std::path::Path;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -30,15 +31,29 @@ impl Span {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Soft {
+    pub start: usize,
+    pub gap: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub spans: Vec<Span>,
     pub fill: Option<Role>,
+    pub soft: Option<Soft>,
+}
+
+#[derive(Clone)]
+struct Cell {
+    character: Option<char>,
+    style: Style,
+    link: Option<String>,
 }
 
 impl Line {
     pub fn new(spans: Vec<Span>) -> Self {
-        Self { spans, fill: None }
+        Self { spans, ..Self::default() }
     }
 
     pub fn blank() -> Self {
@@ -50,9 +65,118 @@ impl Line {
         self
     }
 
+    pub fn shaded(mut self, role: Role) -> Self {
+        for span in &mut self.spans {
+            span.style.bg = span.style.bg.or(Some(role));
+        }
+        self.filled(role)
+    }
+
+    pub fn brightened(mut self) -> Self {
+        for span in self.spans.iter_mut().filter(|span| span.style.fg == Some(Role::Inactive)) {
+            span.style.fg = None;
+        }
+        self
+    }
+
     pub fn width(&self) -> usize {
         self.spans.iter().map(Span::width).sum()
     }
+
+    fn cells(&self) -> Vec<Cell> {
+        let mut cells = Vec::new();
+        for span in &self.spans {
+            for character in span.text.chars().filter(|character| !character.is_control()) {
+                let size = character.width().unwrap_or(0);
+                if size == 0 {
+                    continue;
+                }
+                cells.push(Cell { character: Some(character), style: span.style, link: span.link.clone() });
+                cells.extend(iter::repeat_n(Cell { character: None, style: span.style, link: span.link.clone() }, size - 1));
+            }
+        }
+        cells
+    }
+
+    pub fn blank_at(&self, column: usize) -> bool {
+        self.cells().get(column).is_none_or(|cell| cell.character == Some(' '))
+    }
+
+    pub fn link_at(&self, column: usize) -> Option<String> {
+        self.cells().into_iter().nth(column).and_then(|cell| cell.link)
+    }
+
+    pub fn text_between(&self, from: usize, to: usize) -> String {
+        self.cells().iter().enumerate().filter(|(column, _)| (from..=to).contains(column)).filter_map(|(_, cell)| cell.character).collect()
+    }
+
+    pub fn word_at(&self, column: usize) -> Option<(usize, usize)> {
+        let cells = self.cells();
+        let mut column = column;
+        while column > 0 && cells.get(column).is_some_and(|cell| cell.character.is_none()) {
+            column -= 1;
+        }
+        let kind = class(cells.get(column)?.character?);
+        let same = |index: usize| cells[index].character.is_none_or(|character| class(character) == kind);
+        let mut low = column;
+        while low > 0 && same(low - 1) {
+            low -= 1;
+        }
+        let mut high = column;
+        while high + 1 < cells.len() && same(high + 1) {
+            high += 1;
+        }
+        Some((low, high))
+    }
+
+    pub fn highlighted(&self, from: usize, to: usize, width: usize, role: Role) -> Line {
+        let mut cells = self.cells();
+        let pad = Cell { character: Some(' '), style: self.fill.map(|fill| Style::new().bg(fill)).unwrap_or_default(), link: None };
+        cells.resize(width.max(cells.len()).max(1), pad);
+        let mut column = from.min(cells.len() - 1);
+        while column > 0 && cells[column].character.is_none() {
+            column -= 1;
+        }
+        for cell in cells.iter_mut().take(to.saturating_add(1).min(width)).skip(column) {
+            cell.style.bg = Some(role);
+        }
+        Line { spans: merge(&cells), fill: None, soft: self.soft }
+    }
+
+    pub fn overlaid(&self, column: usize, spans: &[Span], width: usize) -> Line {
+        let mut cells = self.cells();
+        let pad = Cell { character: Some(' '), style: self.fill.map(|fill| Style::new().bg(fill)).unwrap_or_default(), link: None };
+        let top = Line::new(spans.to_vec()).cells();
+        cells.resize(width.max(column + top.len()), pad);
+        if column > 0 && cells[column].character.is_none() {
+            cells[column - 1].character = Some(' ');
+        }
+        cells.splice(column..column + top.len(), top);
+        if let Some(cell) = cells.get_mut(column + spans.iter().map(Span::width).sum::<usize>()).filter(|cell| cell.character.is_none()) {
+            cell.character = Some(' ');
+        }
+        Line { spans: merge(&cells), fill: None, soft: self.soft }
+    }
+}
+
+fn class(character: char) -> u8 {
+    match character {
+        ' ' => 0,
+        character if character.is_alphanumeric() || "_/.-+~\\".contains(character) => 1,
+        _ => 2,
+    }
+}
+
+fn merge(cells: &[Cell]) -> Vec<Span> {
+    let mut spans: Vec<Span> = Vec::new();
+    for cell in cells {
+        let Some(character) = cell.character else { continue };
+        match spans.last_mut() {
+            Some(last) if last.style == cell.style && last.link == cell.link => last.text.push(character),
+            _ => spans.push(Span::new(character.to_string(), cell.style).linked(cell.link.clone())),
+        }
+    }
+    spans
 }
 
 pub fn wrap(content: &[Span], width: usize, first: &[Span], rest: &[Span]) -> Vec<Line> {
@@ -61,21 +185,21 @@ pub fn wrap(content: &[Span], width: usize, first: &[Span], rest: &[Span]) -> Ve
     let mut used = line.width();
     let mut wrapped = false;
     let indent = rest.iter().map(Span::width).sum::<usize>();
-    let fresh = |lines: &mut Vec<Line>, line: &mut Line, used: &mut usize| {
-        lines.push(std::mem::replace(line, Line::new(rest.to_vec())));
+    let fresh = |lines: &mut Vec<Line>, line: &mut Line, used: &mut usize, soft: Option<Soft>| {
+        lines.push(std::mem::replace(line, Line { soft, ..Line::new(rest.to_vec()) }));
         *used = indent;
     };
     for span in content {
         for (index, part) in span.text.split('\n').enumerate() {
             if index > 0 {
-                fresh(&mut lines, &mut line, &mut used);
+                fresh(&mut lines, &mut line, &mut used, None);
                 wrapped = false;
             }
             for word in words(part) {
                 let size = word.width();
                 let blank = word.trim().is_empty();
                 if used + size > width && used > indent {
-                    fresh(&mut lines, &mut line, &mut used);
+                    fresh(&mut lines, &mut line, &mut used, Some(Soft { start: indent, gap: blank }));
                     wrapped = true;
                 }
                 if wrapped && blank {
@@ -86,7 +210,7 @@ pub fn wrap(content: &[Span], width: usize, first: &[Span], rest: &[Span]) -> Ve
                     for character in word.chars() {
                         let size = character.width().unwrap_or(0);
                         if used + size > width && used > indent {
-                            fresh(&mut lines, &mut line, &mut used);
+                            fresh(&mut lines, &mut line, &mut used, Some(Soft { start: indent, gap: false }));
                         }
                         append(&mut line, character.to_string(), span);
                         used += size;

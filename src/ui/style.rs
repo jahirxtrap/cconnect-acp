@@ -20,6 +20,8 @@ pub enum Role {
     AutoAccept,
     PlanMode,
     UserMessageBackground,
+    UserMessageBackgroundHover,
+    SelectionBg,
     Faint,
     Link,
     Keyword,

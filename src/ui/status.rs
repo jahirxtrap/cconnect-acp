@@ -54,15 +54,19 @@ pub struct Status<'a> {
     pub mode: Option<Mode<'a>>,
     pub busy: bool,
     pub updated: Option<&'a str>,
+    pub copy_hint: bool,
+}
+
+pub fn notice(spans: Vec<Span>, width: usize) -> Line {
+    let used: usize = spans.iter().map(Span::width).sum();
+    let mut line = vec![Span::plain(" ".repeat(width.saturating_sub(used + RIGHT_MARGIN)))];
+    line.extend(spans);
+    Line::new(line)
 }
 
 impl Status<'_> {
     pub fn effort(&self, width: usize) -> Option<Line> {
-        let spans = self.effort_spans()?;
-        let used: usize = spans.iter().map(Span::width).sum();
-        let mut line = vec![Span::plain(" ".repeat(width.saturating_sub(used + RIGHT_MARGIN)))];
-        line.extend(spans);
-        Some(Line::new(line))
+        Some(notice(self.effort_spans()?, width))
     }
 
     fn effort_spans(&self) -> Option<Vec<Span>> {
@@ -99,12 +103,13 @@ impl Status<'_> {
                     second.push(Span::new(" (shift+tab to cycle)", SECONDARY));
                 }
             }
-            None if !self.busy => second.push(Span::new("? for shortcuts", Style::new().dim())),
+            None if !self.busy => second.push(Span::new("? for shortcuts", SECONDARY)),
             None => {}
         }
-        if self.busy {
+        let hints = [self.busy.then_some("esc to interrupt"), self.copy_hint.then_some("ctrl+c to copy")];
+        for hint in hints.into_iter().flatten() {
             let lead = if second.len() > 1 { " · " } else { "" };
-            second.push(Span::new(format!("{lead}esc to interrupt"), SECONDARY));
+            second.push(Span::new(format!("{lead}{hint}"), SECONDARY));
         }
         if let Some(version) = self.updated {
             let notice = format!("✓ Updated to {version} · restart to apply");

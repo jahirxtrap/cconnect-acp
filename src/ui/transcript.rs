@@ -70,6 +70,10 @@ pub fn blocks(entries: &[Entry], view: &View) -> Vec<Block> {
             _ if opened(index) => {
                 lines.extend(item(&entries[index], &View { expanded: true, ..view.clone() }));
                 index += 1;
+                if !opened(index) {
+                    lines.push(Line::blank());
+                }
+                lines = lines.into_iter().map(|line| line.shaded(Role::UserMessageBackgroundHover)).collect();
             }
             _ => {
                 lines.extend(item(&entries[index], view));

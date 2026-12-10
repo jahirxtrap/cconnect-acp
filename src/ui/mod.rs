@@ -5,6 +5,7 @@ pub mod markdown;
 pub mod menu;
 pub mod panel;
 pub mod screen;
+pub mod scroll;
 pub mod status;
 pub mod style;
 pub mod text;

@@ -16,6 +16,8 @@ pub const AGENT: &str = "agent";
 pub const THEME: &str = "theme";
 pub const FULLSCREEN: &str = "fullscreen";
 pub const AUTO_UPDATES: &str = "auto_updates";
+pub const COPY_ON_SELECT: &str = "copy_on_select";
+pub const AUTO_SCROLL: &str = "auto_scroll";
 
 #[derive(Deserialize)]
 pub struct Config {
@@ -25,6 +27,10 @@ pub struct Config {
     pub fullscreen: bool,
     #[serde(default = "enabled")]
     pub auto_updates: bool,
+    #[serde(default = "enabled")]
+    pub copy_on_select: bool,
+    #[serde(default = "enabled")]
+    pub auto_scroll: bool,
     #[serde(default)]
     pub agent: Option<String>,
 }
@@ -83,7 +89,7 @@ impl Config {
         project()
             .and_then(|project| fs::read(project.config_dir().join(FILE)).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or(Self { theme: None, fullscreen: false, auto_updates: true, agent: None })
+            .unwrap_or(Self { theme: None, fullscreen: false, auto_updates: true, copy_on_select: true, auto_scroll: true, agent: None })
     }
 
     pub fn theme(&self) -> Theme {

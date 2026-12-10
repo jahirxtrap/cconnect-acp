@@ -11,7 +11,7 @@ use agent_client_protocol_schema::v1::{
     SessionConfigSelectOptions, SessionConfigValueId, SessionId, SessionInfo, SessionModeId, SessionModeState, SessionUpdate, StopReason,
 };
 use anyhow::Result;
-use crossterm::event::{Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use futures_util::StreamExt;
 use icu_datetime::NoCalendarFormatter;
 use icu_datetime::fieldsets::T;
@@ -25,7 +25,8 @@ use tokio::time::{Instant as Deadline, interval, sleep_until};
 use crate::acp::{Agent, Event, Opened, home_relative, session_title};
 use crate::chat::{Chat, Item};
 use crate::catalog::{self, ADD, DISCOVER, INSTALLED, Listing, listings};
-use crate::config;
+use crate::clipboard;
+use crate::config::{self, Config};
 use crate::custom;
 use crate::ui::panel::{Outcome, Panel};
 use crate::files;
@@ -35,15 +36,23 @@ use crate::ui::dialog::{Choice, Dialog};
 use crate::ui::editor::{Editor, rule};
 use crate::ui::menu::{Menu, Suggestion};
 use crate::ui::screen::{Cursor, Screen, Wipe};
-use crate::ui::status::{DONE, Mode, Status, VERBS, spinner};
-use crate::ui::style::{Role, SECONDARY, Theme};
-use crate::ui::text::{Line, Span, wrap};
+use crate::ui::scroll::{Clicks, Point, Selection, Unit, Wheel};
+use crate::ui::status::{DONE, Mode, Status, VERBS, notice, spinner};
+use crate::ui::style::{Role, SECONDARY, Style, Theme};
+use crate::ui::text::{Line, Span, truncate, wrap};
 use crate::ui::transcript::{self, View};
 use crate::ui::welcome;
 
 const TICK: Duration = Duration::from_millis(120);
 const EXIT_WINDOW: Duration = Duration::from_secs(2);
-const WHEEL: usize = 3;
+const DRIFT: Duration = Duration::from_millis(50);
+const DRIFT_LINES: usize = 2;
+const DRIFT_LIMIT: usize = 200;
+const LINK_DELAY: Duration = Duration::from_millis(500);
+const LINK_SCHEMES: [&str; 3] = ["http://", "https://", "file://"];
+const DIVIDER_ROWS: usize = 2;
+const STICKY_LIMIT: usize = 500;
+const POINTER: &str = "❯";
 const DEFAULT_MODE: &str = "default";
 const EFFORT_NOTICE: Duration = Duration::from_secs(10);
 const NARROW_SPACE: char = '\u{202f}';
@@ -69,6 +78,8 @@ const COMMANDS: [(&str, &str); 10] = [
 const TUI: &str = "/tui";
 const RENDERERS: [&str; 2] = ["default", "fullscreen"];
 const AUTO_UPDATES_LABEL: &str = "Auto-updates";
+const COPY_ON_SELECT_LABEL: &str = "Copy on select";
+const AUTO_SCROLL_LABEL: &str = "Auto-scroll";
 
 const UPDATING: &str = "Updating agents";
 const LOADING_AGENTS: &str = "Loading agents";
@@ -100,7 +111,23 @@ enum Pending {
     Mode(Vec<SessionModeId>),
     Option(SessionConfigId, Vec<SessionConfigValueId>),
     Theme,
-    Config,
+    Config(Vec<Setting>),
+}
+
+#[derive(Clone, Copy)]
+enum Setting {
+    Theme,
+    Renderer,
+    CopyOnSelect,
+    AutoScroll,
+    AutoUpdates,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Pill,
+    Sticky,
+    Item(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -149,15 +176,32 @@ pub struct App {
     context: Option<u64>,
     files: Vec<String>,
     expanded: bool,
-    scroll: usize,
+    top: Option<usize>,
+    divider: Option<usize>,
+    hover: Option<Target>,
+    selection: Option<Selection>,
+    wheel: Wheel,
+    clicks: Clicks,
+    drift: Option<(bool, Deadline, usize)>,
+    link: Option<(String, Deadline)>,
+    notice: Option<(String, Deadline)>,
     frame: usize,
     exit_armed: Option<Instant>,
     header_done: bool,
     stable_until: usize,
     stable_lines: Vec<Line>,
     stable_origins: Vec<Origin>,
-    frame_origins: Vec<Origin>,
+    stable_blocks: Vec<(usize, usize)>,
+    live_lines: Vec<Line>,
+    live_origins: Vec<Origin>,
+    live_blocks: Vec<(usize, usize)>,
+    divider_row: Option<usize>,
+    divider_lines: Vec<Line>,
     frame_top: usize,
+    frame_rows: usize,
+    frame_total: usize,
+    frame_sticky: Option<usize>,
+    frame_pill: Option<(usize, usize)>,
     anchor: Option<usize>,
     opened: HashSet<usize>,
     quit: bool,
@@ -168,9 +212,12 @@ pub struct App {
     fresh: bool,
     fixed: Fixed,
     auto_updates: bool,
+    copy_on_select: bool,
+    auto_scroll: bool,
 }
 
-pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme, fullscreen: bool, auto_updates: bool, fixed: Fixed) -> Result<()> {
+pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme, fullscreen: bool, config: &Config, fixed: Fixed) -> Result<()> {
+    let auto_updates = config.auto_updates;
     let (tx, rx) = mpsc::unbounded_channel();
     let screen = Screen::enter(theme, fullscreen)?;
     let mut app = App {
@@ -206,7 +253,15 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         context: None,
         files: Vec::new(),
         expanded: false,
-        scroll: 0,
+        top: None,
+        divider: None,
+        hover: None,
+        selection: None,
+        wheel: Wheel::default(),
+        clicks: Clicks::default(),
+        drift: None,
+        link: None,
+        notice: None,
         frame: 0,
         exit_armed: None,
         header_done: false,
@@ -216,11 +271,22 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         fresh: false,
         fixed,
         auto_updates,
+        copy_on_select: config.copy_on_select,
+        auto_scroll: config.auto_scroll,
         stable_until: 0,
         stable_lines: Vec::new(),
         stable_origins: Vec::new(),
-        frame_origins: Vec::new(),
+        stable_blocks: Vec::new(),
+        live_lines: Vec::new(),
+        live_origins: Vec::new(),
+        live_blocks: Vec::new(),
+        divider_row: None,
+        divider_lines: Vec::new(),
         frame_top: 0,
+        frame_rows: 0,
+        frame_total: 0,
+        frame_sticky: None,
+        frame_pill: None,
         anchor: None,
         opened: HashSet::new(),
         quit: false,
@@ -271,6 +337,9 @@ impl App {
                 Some(message) = rx.recv() => self.on_message(message),
                 _ = tick.tick(), if self.activity().is_some() => self.frame += 1,
                 _ = sleep_until(self.effort_until.unwrap_or_else(Deadline::now)), if self.effort_until.is_some() => self.effort_until = None,
+                _ = sleep_until(self.drift.map_or_else(Deadline::now, |(_, at, _)| at)), if self.drift.is_some() => self.drift_step(),
+                _ = sleep_until(self.link.as_ref().map_or_else(Deadline::now, |(_, at)| *at)), if self.link.is_some() => self.open_link(),
+                _ = sleep_until(self.notice.as_ref().map_or_else(Deadline::now, |(_, at)| *at)), if self.notice.is_some() => self.notice = None,
             }
             while let Ok(message) = rx.try_recv() {
                 self.on_message(message);
@@ -306,19 +375,378 @@ impl App {
         }
     }
 
-    fn click(&mut self, row: usize) {
-        let Some(Some((start, count))) = self.frame_origins.get(row).copied() else { return };
-        let indexes = start..start + count;
+    fn toggle(&mut self, (start, count): (usize, usize)) {
         if self.opened.contains(&start) {
-            indexes.for_each(|index| {
+            let low = (0..=start).rev().take_while(|index| self.opened.contains(index)).last().unwrap_or(start);
+            let high = (start..).take_while(|index| self.opened.contains(index)).last().unwrap_or(start);
+            for index in low..=high {
                 self.opened.remove(&index);
-            });
+            }
         } else {
-            self.opened.extend(indexes);
+            self.opened.extend(start..start + count);
         }
-        let top = self.frame_top;
+        let (top, divider) = (self.top.map(|_| self.frame_top), self.divider);
         self.reset(Some(Wipe::Screen));
-        self.anchor = Some(top);
+        self.anchor = top;
+        self.divider = divider;
+    }
+
+    fn on_mouse(&mut self, mouse: MouseEvent) {
+        let (column, row) = (mouse.column as usize, mouse.row as usize);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.press(column, row),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag(column, row),
+            MouseEventKind::Up(MouseButton::Left) => self.release(column, row),
+            MouseEventKind::Down(_) => self.clicks.forget(),
+            MouseEventKind::Moved => self.hover = self.target(column, row),
+            MouseEventKind::ScrollUp => self.wheel(-1),
+            MouseEventKind::ScrollDown => self.wheel(1),
+            _ => {}
+        }
+    }
+
+    fn target(&self, column: usize, row: usize) -> Option<Target> {
+        if let Some((from, size)) = self.frame_pill
+            && row + 1 == self.frame_rows
+            && (from..from + size).contains(&column)
+        {
+            return Some(Target::Pill);
+        }
+        if self.frame_sticky.is_some() && row == 0 {
+            return Some(Target::Sticky);
+        }
+        if row >= self.frame_rows {
+            return None;
+        }
+        let at = self.frame_top + row;
+        let (start, _) = self.origin_at(at)?;
+        (!self.opened.contains(&start) && !self.line_at(at)?.blank_at(column)).then_some(Target::Item(start))
+    }
+
+    fn press(&mut self, column: usize, row: usize) {
+        self.selection = None;
+        let count = self.clicks.press(column, row);
+        if count > 1 {
+            self.link = None;
+        }
+        if row >= self.frame_rows || matches!(self.target(column, row), Some(Target::Pill | Target::Sticky)) {
+            return;
+        }
+        let Some(base) = self.base_row(self.frame_top + row) else { return };
+        let width = self.screen.width.max(1);
+        let point = Point { row: base, column };
+        self.selection = match count {
+            1 => Some(Selection::at(point)),
+            2 => self.base_line(base).and_then(|line| line.word_at(column)).map(|(low, high)| {
+                let (low, high) = (Point { row: base, column: low }, Point { row: base, column: high });
+                Selection::span(low, high, Unit::Word(low, high))
+            }),
+            _ => Some(Selection::span(Point { row: base, column: 0 }, Point { row: base, column: width - 1 }, Unit::Line(base))),
+        };
+    }
+
+    fn drag(&mut self, column: usize, row: usize) {
+        let Some(mut selection) = self.selection.filter(|selection| selection.dragging) else { return };
+        let inside = row.min(self.frame_rows.saturating_sub(1));
+        if let Some(base) = self.base_row(self.frame_top + inside) {
+            let word = self.base_line(base).and_then(|line| line.word_at(column));
+            selection.drag(Point { row: base, column }, word, self.screen.width.max(1));
+            self.selection = Some(selection);
+        }
+        let direction = match row {
+            row if row >= self.frame_rows => Some(true),
+            0 if self.frame_sticky.is_some() => Some(false),
+            _ => None,
+        };
+        match direction {
+            Some(down) if self.drift.is_none_or(|(current, _, _)| current != down) => self.drift = Some((down, Deadline::now(), 0)),
+            None => self.drift = None,
+            _ => {}
+        }
+    }
+
+    fn release(&mut self, column: usize, row: usize) {
+        self.drift = None;
+        match self.selection.as_mut() {
+            Some(selection) if selection.focus.is_some() => {
+                selection.dragging = false;
+                if self.copy_on_select {
+                    self.copy_selection(false);
+                }
+            }
+            _ => {
+                self.selection = None;
+                self.activate(column, row);
+            }
+        }
+    }
+
+    fn activate(&mut self, column: usize, row: usize) {
+        match self.target(column, row) {
+            Some(Target::Pill) => return self.repin(),
+            Some(Target::Sticky) => return self.jump_prompt(),
+            _ => {}
+        }
+        if row >= self.frame_rows {
+            return;
+        }
+        let at = self.frame_top + row;
+        let Some(line) = self.line_at(at).filter(|line| !line.blank_at(column)) else { return };
+        let link = line.link_at(column);
+        if let Some(origin) = self.origin_at(at) {
+            return self.toggle(origin);
+        }
+        if let Some(target) = link.filter(|target| LINK_SCHEMES.iter().any(|scheme| target.starts_with(scheme))) {
+            self.link = Some((target, Deadline::now() + LINK_DELAY));
+        }
+    }
+
+    fn open_link(&mut self) {
+        if let Some((target, _)) = self.link.take() {
+            let _ = open::that_detached(target);
+        }
+    }
+
+    fn wheel(&mut self, direction: i8) {
+        self.selection = None;
+        if self.frame_total <= self.frame_rows {
+            return;
+        }
+        match self.wheel.step(direction) {
+            0 => {}
+            lines if direction < 0 => {
+                self.scroll_up(lines);
+            }
+            lines => {
+                self.scroll_down(lines);
+            }
+        }
+    }
+
+    fn max_top(&self) -> usize {
+        self.frame_total.saturating_sub(self.frame_rows)
+    }
+
+    fn view_start(&self) -> usize {
+        let max = self.max_top();
+        self.top.map_or(max, |top| top.min(max))
+    }
+
+    fn leave_end(&mut self) {
+        if self.top.is_none() && self.divider.is_none() {
+            self.divider = Some(self.chat.entries.len());
+        }
+    }
+
+    fn repin(&mut self) {
+        self.top = None;
+        self.divider = None;
+    }
+
+    fn scroll_up(&mut self, lines: usize) -> bool {
+        let start = self.view_start();
+        if start == 0 {
+            return false;
+        }
+        self.leave_end();
+        self.top = Some(start.saturating_sub(lines));
+        true
+    }
+
+    fn scroll_down(&mut self, lines: usize) -> bool {
+        if self.top.is_none() {
+            return false;
+        }
+        let next = self.view_start() + lines;
+        if next >= self.max_top() {
+            self.repin();
+        } else {
+            self.top = Some(next);
+        }
+        true
+    }
+
+    fn jump_top(&mut self) {
+        self.leave_end();
+        self.top = Some(0);
+    }
+
+    fn jump_prompt(&mut self) {
+        let Some(row) = self.frame_sticky else { return };
+        let top = row.saturating_sub(1);
+        if top >= self.max_top() {
+            self.repin();
+        } else {
+            self.leave_end();
+            self.top = Some(top);
+        }
+    }
+
+    fn drift_step(&mut self) {
+        let Some((down, _, ticks)) = self.drift else { return };
+        let dragging = self.selection.is_some_and(|selection| selection.dragging && selection.focus.is_some());
+        let moved = dragging && ticks < DRIFT_LIMIT && if down { self.scroll_down(DRIFT_LINES) } else { self.scroll_up(DRIFT_LINES) };
+        if !moved {
+            self.drift = None;
+            return;
+        }
+        let start = self.view_start();
+        let (row, column) = if down {
+            ((start + self.frame_rows).min(self.frame_total).saturating_sub(1), self.screen.width.saturating_sub(1))
+        } else {
+            (start, 0)
+        };
+        if let (Some(base), Some(focus)) = (self.base_row(row), self.selection.as_mut().and_then(|selection| selection.focus.as_mut())) {
+            *focus = Point { row: base, column };
+        }
+        self.drift = Some((down, Deadline::now() + DRIFT, ticks + 1));
+    }
+
+    fn selection_key(&mut self, key: KeyEvent) -> bool {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let command = key.modifiers.contains(KeyModifiers::SUPER);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let (width, rows) = (self.screen.width.max(1), self.stable_lines.len() + self.live_lines.len());
+        let Some(selection) = self.selection.as_mut() else { return false };
+        match key.code {
+            KeyCode::Esc => self.selection = None,
+            KeyCode::Char('c' | 'C') if control || command => self.copy_selection(true),
+            KeyCode::Left if shift => selection.extend(0, -1, width, rows),
+            KeyCode::Right if shift => selection.extend(0, 1, width, rows),
+            KeyCode::Up if shift => selection.extend(-1, 0, width, rows),
+            KeyCode::Down if shift => selection.extend(1, 0, width, rows),
+            KeyCode::Home if shift => selection.extend(0, isize::MIN, width, rows),
+            KeyCode::End if shift => selection.extend(0, isize::MAX, width, rows),
+            KeyCode::PageUp | KeyCode::PageDown => return false,
+            KeyCode::Home | KeyCode::End if control => return false,
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End if command => return false,
+            _ => {
+                self.selection = None;
+                return false;
+            }
+        }
+        true
+    }
+
+    fn copy_selection(&mut self, clear: bool) {
+        let text = self.selected_text();
+        if clear {
+            self.selection = None;
+        }
+        if text.is_empty() || (!clear && text.trim().is_empty()) {
+            return;
+        }
+        let copied = clipboard::copy(&text);
+        self.screen.raw(&copied.sequence);
+        self.notice = Some((copied.notice, Deadline::now() + copied.shown));
+    }
+
+    fn selected_text(&self) -> String {
+        let Some((from, to)) = self.selection.and_then(|selection| selection.range()) else { return String::new() };
+        let last_column = self.screen.width.max(1) - 1;
+        let mut out: Vec<String> = Vec::new();
+        for row in from.row..=to.row {
+            let Some(line) = self.base_line(row) else { continue };
+            let first = if row == from.row { from.column } else { 0 };
+            let first = line.soft.map_or(first, |soft| first.max(soft.start));
+            let mut text = line.text_between(first, if row == to.row { to.column } else { last_column });
+            if !self.base_line(row + 1).is_some_and(|next| next.soft.is_some()) {
+                text.truncate(text.trim_end().len());
+            }
+            match (line.soft, out.last_mut()) {
+                (Some(soft), Some(previous)) if row > from.row => {
+                    if soft.gap {
+                        previous.push(' ');
+                    }
+                    previous.push_str(&text);
+                }
+                _ => out.push(text),
+            }
+        }
+        out.join("\n")
+    }
+
+    fn base_row(&self, row: usize) -> Option<usize> {
+        match self.divider_row {
+            Some(at) if row >= at + DIVIDER_ROWS => Some(row - DIVIDER_ROWS),
+            Some(at) if row >= at => None,
+            _ => Some(row),
+        }
+    }
+
+    fn shown_row(&self, base: usize) -> usize {
+        base + if self.divider_row.is_some_and(|at| base >= at) { DIVIDER_ROWS } else { 0 }
+    }
+
+    fn base_line(&self, row: usize) -> Option<&Line> {
+        self.stable_lines.get(row).or_else(|| self.live_lines.get(row.checked_sub(self.stable_lines.len())?))
+    }
+
+    fn line_at(&self, row: usize) -> Option<&Line> {
+        match self.base_row(row) {
+            Some(base) => self.base_line(base),
+            None => self.divider_lines.get(row - self.divider_row?),
+        }
+    }
+
+    fn origin_at(&self, row: usize) -> Origin {
+        let base = self.base_row(row)?;
+        match self.stable_origins.get(base) {
+            Some(origin) => *origin,
+            None => self.live_origins.get(base - self.stable_origins.len()).copied().flatten(),
+        }
+    }
+
+    fn unseen(&self, from: usize) -> usize {
+        let mut count = 0;
+        let mut inside = false;
+        for entry in self.chat.entries.iter().skip(from) {
+            match &entry.item {
+                Item::Agent(text) if !text.trim().is_empty() => {
+                    count += usize::from(!inside);
+                    inside = true;
+                }
+                Item::Thought(_) => {}
+                _ => inside = false,
+            }
+        }
+        count
+    }
+
+    fn sticky(&self, start: usize) -> Option<(usize, String)> {
+        self.stable_blocks.iter().chain(&self.live_blocks).rev().find_map(|(entry, row)| {
+            let Item::User(text) = &self.chat.entries.get(*entry)?.item else { return None };
+            let row = self.shown_row(row + 1);
+            (row <= start).then(|| sticky_text(text)).flatten().map(|text| (row, text))
+        })
+    }
+
+    fn paint_row(&self, row: usize, selected: Option<(Point, Point)>, width: usize) -> Line {
+        let Some(mut line) = self.line_at(row).cloned() else { return Line::blank() };
+        if let (Some(Target::Item(hovered)), Some((start, _))) = (self.hover, self.origin_at(row))
+            && hovered == start
+            && !self.opened.contains(&start)
+        {
+            line = line.brightened();
+        }
+        if let (Some((from, to)), Some(base)) = (selected, self.base_row(row))
+            && (from.row..=to.row).contains(&base)
+        {
+            let first = if base == from.row { from.column } else { 0 };
+            let last = if base == to.row { to.column } else { width.saturating_sub(1) };
+            line = line.highlighted(first, last, width, Role::SelectionBg);
+        }
+        line
+    }
+
+    fn pill(&self) -> Vec<Span> {
+        let count = self.divider.map_or(0, |entry| self.unseen(entry));
+        let label = match count {
+            0 => "Jump to bottom".to_owned(),
+            count => format!("{count} new {}", plural(count, "message")),
+        };
+        let background = if self.hover == Some(Target::Pill) { Role::UserMessageBackgroundHover } else { Role::UserMessageBackground };
+        vec![Span::new(format!(" {label} (ctrl+end) ↓ "), Style::new().fg(Role::Text).bg(background))]
     }
 
     fn activity(&self) -> Option<String> {
@@ -338,7 +766,10 @@ impl App {
         self.stable_until = 0;
         self.stable_lines.clear();
         self.stable_origins.clear();
-        self.scroll = 0;
+        self.stable_blocks.clear();
+        self.selection = None;
+        self.hover = None;
+        self.repin();
         self.header_done = false;
         if let Some(wipe) = wipe {
             self.screen.reset(wipe);
@@ -815,18 +1246,29 @@ impl App {
                     self.reset(Some(Wipe::Screen));
                 }
             }
-            Pending::Config => match index {
-                0 => self.pick_theme(),
-                1 => {
+            Pending::Config(settings) => match settings.get(index) {
+                Some(Setting::Theme) => self.pick_theme(),
+                Some(Setting::Renderer) => {
                     let next = RENDERERS[usize::from(!self.screen.fullscreen)];
                     self.set_renderer(next);
                     self.show_config();
                 }
-                _ => {
+                Some(Setting::CopyOnSelect) => {
+                    self.copy_on_select = !self.copy_on_select;
+                    config::save(config::COPY_ON_SELECT, self.copy_on_select);
+                    self.show_config();
+                }
+                Some(Setting::AutoScroll) => {
+                    self.auto_scroll = !self.auto_scroll;
+                    config::save(config::AUTO_SCROLL, self.auto_scroll);
+                    self.show_config();
+                }
+                Some(Setting::AutoUpdates) => {
                     self.auto_updates = !self.auto_updates;
                     config::save(config::AUTO_UPDATES, self.auto_updates);
                     self.show_config();
                 }
+                None => {}
             },
         }
     }
@@ -847,12 +1289,20 @@ impl App {
 
     fn show_config(&mut self) {
         let switch = |on: bool| if on { "on" } else { "off" }.to_owned();
-        let choices = vec![
-            Choice::new("Theme".to_owned(), Some(self.screen.theme.label().to_owned())),
-            Choice::new("Terminal UI renderer".to_owned(), Some(self.renderer().to_owned())),
-            Choice::new(AUTO_UPDATES_LABEL.to_owned(), Some(switch(self.auto_updates))),
-        ];
-        self.show(Dialog::new("Settings".to_owned(), choices, "enter to change · esc to close"), Pending::Config);
+        let fullscreen = self.screen.fullscreen.then_some([Setting::CopyOnSelect, Setting::AutoScroll]);
+        let settings: Vec<Setting> =
+            [Setting::Theme, Setting::Renderer].into_iter().chain(fullscreen.into_iter().flatten()).chain([Setting::AutoUpdates]).collect();
+        let choices = settings
+            .iter()
+            .map(|setting| match setting {
+                Setting::Theme => Choice::new("Theme".to_owned(), Some(self.screen.theme.label().to_owned())),
+                Setting::Renderer => Choice::new("Terminal UI renderer".to_owned(), Some(self.renderer().to_owned())),
+                Setting::CopyOnSelect => Choice::new(COPY_ON_SELECT_LABEL.to_owned(), Some(switch(self.copy_on_select))),
+                Setting::AutoScroll => Choice::new(AUTO_SCROLL_LABEL.to_owned(), Some(switch(self.auto_scroll))),
+                Setting::AutoUpdates => Choice::new(AUTO_UPDATES_LABEL.to_owned(), Some(switch(self.auto_updates))),
+            })
+            .collect();
+        self.show(Dialog::new("Settings".to_owned(), choices, "enter to change · esc to close"), Pending::Config(settings));
     }
 
     fn set_renderer(&mut self, wanted: &str) {
@@ -924,7 +1374,7 @@ impl App {
         let mentioned = files::mentioned(&text, &self.cwd);
         self.chat.push(Item::User(text.clone()));
         self.turn = Some(Turn { started: Instant::now(), verb: random(VERBS.len()) });
-        self.scroll = 0;
+        self.repin();
         self.send_task(async move {
             let result = agent.prompt(session, text, mentioned).await;
             Msg::Turn(result.map(|response| response.stop_reason).map_err(described))
@@ -1131,25 +1581,23 @@ impl App {
                 self.screen.resize(width, height);
                 self.reset(Some(Wipe::Screen));
             }
-            Input::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::Down(MouseButton::Left) => self.click(mouse.row as usize),
-                MouseEventKind::ScrollUp => self.scroll += WHEEL,
-                MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(WHEEL),
-                _ => {}
-            },
+            Input::Mouse(mouse) if self.screen.fullscreen => self.on_mouse(mouse),
             _ => {}
         }
         Ok(())
     }
 
     fn page(&self) -> usize {
-        (self.screen.height / 2).max(1)
+        (self.frame_rows / 2).max(1)
     }
 
     fn on_key(&mut self, key: KeyEvent) {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if self.selection.is_some_and(|selection| selection.focus.is_some()) && self.selection_key(key) {
+            return;
+        }
         if control && !alt && key.code == KeyCode::Char('c') {
             self.interrupt_or_exit();
             return;
@@ -1207,6 +1655,8 @@ impl App {
             }
             KeyCode::Char('l') if control => self.reset(Some(Wipe::Screen)),
             KeyCode::Char('d') if control && self.editor.is_empty() => self.quit = true,
+            KeyCode::Home if control && self.screen.fullscreen => self.jump_top(),
+            KeyCode::End if control && self.screen.fullscreen => self.repin(),
             _ if self.editor.edit(key) => {}
             KeyCode::Up if self.editor.is_empty() && !self.queue.is_empty() => self.unqueue(),
             KeyCode::Up => {
@@ -1215,8 +1665,12 @@ impl App {
             KeyCode::Down => {
                 self.editor.down();
             }
-            KeyCode::PageUp => self.scroll += self.page(),
-            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(self.page()),
+            KeyCode::PageUp if self.screen.fullscreen => {
+                self.scroll_up(self.page());
+            }
+            KeyCode::PageDown if self.screen.fullscreen => {
+                self.scroll_down(self.page());
+            }
             _ => {}
         }
         self.refresh_menu();
@@ -1307,6 +1761,7 @@ impl App {
             mode: self.mode(),
             busy: self.turn.is_some(),
             updated: self.updated.as_deref(),
+            copy_hint: self.screen.fullscreen && !self.copy_on_select && self.selection.is_some_and(|selection| selection.focus.is_some()),
         }
     }
 
@@ -1357,10 +1812,14 @@ impl App {
         }
         let model = self.model_name();
         let status = Status { model: model.as_deref(), ..self.status() };
+        let copied = self.notice.as_ref().map(|(text, _)| notice(vec![Span::new(text, Style::new().fg(Role::Suggestion))], width));
         if self.screen.fullscreen
-            && let Some(effort) = status.effort(width)
+            && let Some(line) = copied.or_else(|| status.effort(width))
         {
-            lines.push(effort);
+            if lines.last() == Some(&Line::blank()) {
+                lines.pop();
+            }
+            lines.push(line);
         }
         lines.push(rule(width, Some(Role::PromptBorder)));
         let placeholder = match (&self.launch, self.chat.entries.iter().any(|entry| matches!(entry.item, Item::User(_)))) {
@@ -1397,6 +1856,7 @@ impl App {
         let starting = self.connecting || self.opening || self.installing.is_some();
         let mut fresh = Vec::new();
         let mut fresh_origins = Vec::new();
+        let mut fresh_blocks = Vec::new();
         if !self.header_done && !starting {
             fresh.extend(self.header(width));
             fresh_origins.resize(fresh.len(), None);
@@ -1407,14 +1867,17 @@ impl App {
             live.extend(self.header(width));
         }
         let mut live_origins = vec![None; live.len()];
+        let mut live_blocks = Vec::new();
         let blocks = transcript::blocks(&self.chat.entries[self.stable_until..], &self.view(width));
         for block in blocks {
             let origin = block.folds.then_some((block.start, block.count));
             if self.header_done && live.is_empty() && block.stable {
                 self.stable_until += block.count;
+                fresh_blocks.push((block.start, self.stable_lines.len() + fresh.len()));
                 fresh_origins.extend(iter::repeat_n(origin, block.lines.len()));
                 fresh.extend(block.lines);
             } else {
+                live_blocks.push((block.start, live.len()));
                 live_origins.extend(iter::repeat_n(origin, block.lines.len()));
                 live.extend(block.lines);
             }
@@ -1428,21 +1891,87 @@ impl App {
         }
         self.stable_lines.extend(fresh);
         self.stable_origins.extend(fresh_origins);
+        self.stable_blocks.extend(fresh_blocks);
+        let base = self.stable_lines.len();
+        self.live_blocks = live_blocks.into_iter().map(|(start, row)| (start, base + row)).collect();
+        self.live_lines = live;
+        self.live_origins = live_origins;
         let viewport = height.saturating_sub(bottom.len());
-        let total = self.stable_lines.len() + live.len();
-        if let Some(top) = self.anchor.take() {
-            self.scroll = total.saturating_sub(top + viewport);
+        let base_total = base + self.live_lines.len();
+        if !self.auto_scroll && self.top.is_none() && self.turn.is_some() && self.frame_total > 0 && base_total > self.frame_total {
+            self.leave_end();
+            self.top = Some(self.max_top());
         }
-        self.scroll = self.scroll.min(total.saturating_sub(viewport));
-        let end = total - self.scroll;
-        let start = end.saturating_sub(viewport);
-        self.frame_top = start;
-        self.frame_origins = self.stable_origins.iter().chain(live_origins.iter()).skip(start).take(end - start).copied().collect();
-        let mut frame: Vec<Line> = self.stable_lines.iter().chain(live.iter()).skip(start).take(end - start).cloned().collect();
+        if let Some(top) = self.anchor.take() {
+            self.top = Some(top);
+        }
+        let blocks = || self.stable_blocks.iter().chain(&self.live_blocks);
+        let mut divider = self.divider.and_then(|entry| blocks().find(|(start, _)| *start >= entry).map(|(_, row)| *row));
+        let mut total = base_total + if divider.is_some() { DIVIDER_ROWS } else { 0 };
+        if self.top.is_some_and(|top| top >= total.saturating_sub(viewport)) {
+            self.repin();
+            divider = None;
+            total = base_total;
+        }
+        self.divider_row = divider;
+        self.divider_lines = match (divider, self.divider) {
+            (Some(_), Some(entry)) => vec![Line::blank(), divider_line(width, self.unseen(entry).max(1))],
+            _ => Vec::new(),
+        };
+        let max_top = total.saturating_sub(viewport);
+        let start = self.top.map_or(max_top, |top| top.min(max_top));
+        let end = (start + viewport).min(total);
+        (self.frame_top, self.frame_rows, self.frame_total) = (start, viewport, total);
+        let selected = self.selection.and_then(|selection| selection.range());
+        let mut frame: Vec<Line> = (start..end).map(|row| self.paint_row(row, selected, width)).collect();
         frame.resize(viewport, Line::blank());
+        self.frame_sticky = None;
+        self.frame_pill = None;
+        if self.top.is_some() && viewport > 0 {
+            if let Some((row, text)) = self.sticky(start) {
+                frame[0] = sticky_line(&text, width, self.hover == Some(Target::Sticky));
+                self.frame_sticky = Some(row);
+            }
+            if end < divider.unwrap_or(total) {
+                let pill = self.pill();
+                let size: usize = pill.iter().map(Span::width).sum();
+                let column = width.saturating_sub(size).div_ceil(2);
+                frame[viewport - 1] = frame[viewport - 1].overlaid(column, &pill, width);
+                self.frame_pill = Some((column, size));
+            }
+        }
         frame.extend(bottom);
         self.screen.full(&frame, cursor.map(|(row, column)| (viewport + row, column)))
     }
+}
+
+fn plural(count: usize, word: &str) -> String {
+    if count == 1 { word.to_owned() } else { format!("{word}s") }
+}
+
+fn sticky_text(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    let command = text.split_whitespace().next().is_some_and(|word| word.starts_with('/') && !word[1..].contains('/'));
+    if text.starts_with('<') || command {
+        return None;
+    }
+    let paragraph = text.split('\n').take_while(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n");
+    let clipped: String = paragraph.chars().take(STICKY_LIMIT).collect();
+    let collapsed = clipped.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then_some(collapsed)
+}
+
+fn sticky_line(text: &str, width: usize, hovered: bool) -> Line {
+    let background = if hovered { Role::UserMessageBackgroundHover } else { Role::UserMessageBackground };
+    let content = truncate(&format!("{POINTER} {text}"), width.saturating_sub(1));
+    Line::new(vec![Span::new(content, Style::new().fg(Role::Text).bg(background))]).filled(background)
+}
+
+fn divider_line(width: usize, count: usize) -> Line {
+    let title = format!("{count} new {}", plural(count, "message"));
+    let room = width.saturating_sub(title.chars().count() + 2);
+    let left = room / 2;
+    Line::new(vec![Span::new(format!("{} {title} {}", "─".repeat(left), "─".repeat(room - left)), SECONDARY)])
 }
 
 fn choices(option: &SessionConfigOption) -> Vec<&SessionConfigSelectOption> {
