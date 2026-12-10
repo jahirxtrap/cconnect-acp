@@ -1,2 +1,4 @@
-- The `/` menu matches commands as Claude Code does, with the same columns and scrolling, and sits above the box in full screen
-- `/config` is Claude Code's settings panel, with Status, Config and Usage tabs, a search and the agent's model, thinking level and mode
+- **Show thinking summaries** in `/config`, off by default as in Claude Code: thoughts show as `Thought for Ns` and `Ctrl+O` opens them; **Verbose output** no longer shows them
+- Commands that take a value suggest it as Claude Code does: `/tui`, `/model`, `/effort` and `/mode` list their choices after a space, and accept one typed directly
+- A known command turns the accent color in the box, matched letters show in bold in the `/` menu, and a click on a suggestion fills it in
+- `--mode` and `--option` start new sessions in a mode or with an option, such as the model, when the agent offers it
