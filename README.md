@@ -52,17 +52,23 @@ otherwise its Python package with uv or its npm package with Node.js. Each one l
 its own, checked against the registry's checksum when it lists one, and every later start runs it
 directly, with nothing to download.
 
+cconnect-acp keeps itself up to date like Claude Code: each start checks the latest release in the
+background, downloads the build for your platform, checks it against the release's checksums and
+swaps it in, whether it came from uv, pipx, CConnect or the release archive. The status line says
+when an update is waiting for the next start, and `cconnect-acp update` does it on demand.
+
 <details>
 <summary><b>Commands and options</b></summary>
 
 | Command | What it does |
 |---|---|
 | `cconnect-acp <agent>` | Open an agent, installing it the first time |
-| `cconnect-acp search [text]` | Browse the ACP registry, or search it |
-| `cconnect-acp install <agent>` | Install agents from the registry |
-| `cconnect-acp update [agent]` | Update agents, or every installed one |
-| `cconnect-acp remove <agent>` | Remove installed agents |
-| `cconnect-acp list` | The installed agents and their updates |
+| `cconnect-acp update` | Update cconnect-acp to its latest version |
+| `cconnect-acp agent search [text]` | Browse the ACP registry, or search it |
+| `cconnect-acp agent install <agent>` | Install agents from the registry |
+| `cconnect-acp agent update [agent]` | Update agents, or every installed one |
+| `cconnect-acp agent remove <agent>` | Remove installed agents |
+| `cconnect-acp agent list` | The installed agents and their updates |
 | `cconnect-acp -- <command>` | Run any ACP agent command, without the registry |
 
 | Option | What it does |
@@ -139,6 +145,7 @@ Settings live in `config.json`, which the options above override for one run:
 |---|---|---|
 | `theme` | from `COLORFGBG`, else `dark` | `dark` or `light` |
 | `fullscreen` | `false` | Start in full screen |
+| `auto_updates` | `true` | Update cconnect-acp in the background when it starts |
 
 It is in `%APPDATA%\CConnect\cconnect-acp\config` on Windows,
 `~/Library/Application Support/dev.CConnect.cconnect-acp` on macOS and `~/.config/cconnect-acp` on

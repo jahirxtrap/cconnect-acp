@@ -1,6 +1,6 @@
 use unicode_width::UnicodeWidthStr;
 
-use super::style::{BRAND, SECONDARY, WARNING};
+use super::style::{BRAND, SECONDARY, SUCCESS, WARNING};
 use super::text::{Line, Span, truncate};
 
 const GLYPHS: [&str; 6] = ["·", "✢", "✳", "✶", "✻", "✽"];
@@ -34,6 +34,7 @@ pub struct Status<'a> {
     pub effort: Option<(String, usize, usize)>,
     pub mode: Option<Mode<'a>>,
     pub busy: bool,
+    pub updated: Option<&'a str>,
 }
 
 impl Status<'_> {
@@ -84,6 +85,14 @@ impl Status<'_> {
         if self.busy {
             let lead = if second.len() > 1 { " · " } else { "" };
             second.push(Span::new(format!("{lead}esc to interrupt"), SECONDARY));
+        }
+        if let Some(version) = self.updated {
+            let notice = format!("✓ Updated to {version} · restart to apply");
+            let used: usize = second.iter().map(Span::width).sum();
+            if used + notice.width() + RIGHT_MARGIN < width {
+                second.push(Span::plain(" ".repeat(width - used - notice.width() - RIGHT_MARGIN)));
+                second.push(Span::new(notice, SUCCESS));
+            }
         }
         vec![Line::new(first), Line::new(second)]
     }

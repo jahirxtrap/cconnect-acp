@@ -1,6 +1,6 @@
 [package]
 name = "cconnect-acp"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 description = "Agent Client Protocol in your terminal, with the look of Claude Code"
@@ -23,6 +23,7 @@ ignore = "0.4.35"
 jiff = "1.1.1"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
+self-replace = "1.5.1"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 similar = "3.2.1"

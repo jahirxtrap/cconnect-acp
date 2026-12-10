@@ -22,6 +22,7 @@ use crate::catalog::{self, DISCOVER, INSTALLED, Listing, listings};
 use crate::ui::panel::{Outcome, Panel};
 use crate::files;
 use crate::registry::{self, Entry, Launch};
+use crate::update;
 use crate::ui::dialog::{Choice, Dialog};
 use crate::ui::editor::{Editor, rule};
 use crate::ui::menu::{Menu, Suggestion};
@@ -69,6 +70,7 @@ enum Msg {
     Options(Result<Vec<SessionConfigOption>, String>),
     ModeSet(Result<(), String>),
     Files(Vec<String>),
+    SelfUpdated(Option<String>),
 }
 
 enum Pending {
@@ -122,9 +124,10 @@ pub struct App {
     stable_until: usize,
     stable_lines: Vec<Line>,
     quit: bool,
+    updated: Option<String>,
 }
 
-pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme, fullscreen: bool) -> Result<()> {
+pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme, fullscreen: bool, auto_updates: bool) -> Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
     let screen = Screen::enter(theme, fullscreen)?;
     let mut app = App {
@@ -166,8 +169,17 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         stable_until: 0,
         stable_lines: Vec::new(),
         quit: false,
+        updated: None,
     };
     app.index_files();
+    if auto_updates && !cfg!(debug_assertions) {
+        app.send_task(async {
+            Msg::SelfUpdated(match blocking(update::run).await {
+                Ok(update::Outcome::Updated(version)) => Some(version),
+                _ => None,
+            })
+        });
+    }
     match launch {
         Some(launch) => app.start(launch),
         None => app.chat.push(Item::Notice(NO_AGENT.to_owned())),
@@ -543,6 +555,7 @@ impl App {
             }
             Msg::Options(Ok(options)) => self.options = options,
             Msg::Files(files) => self.files = files,
+            Msg::SelfUpdated(version) => self.updated = version.or(self.updated.take()),
         }
     }
 
@@ -1067,6 +1080,7 @@ impl App {
             effort: effort.map(|(index, choice, count)| (choice.name.clone(), index, count)),
             mode: self.mode(),
             busy: self.turn.is_some(),
+            updated: self.updated.as_deref(),
         }
     }
 

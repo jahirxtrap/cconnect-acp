@@ -163,3 +163,4 @@ pub const BOLD: Style = Style::new().bold();
 pub const WARNING: Style = Style::new().fg(Role::Warning);
 pub const BRAND: Style = Style::new().fg(Role::Brand);
 pub const ERROR: Style = Style::new().fg(Role::Error);
+pub const SUCCESS: Style = Style::new().fg(Role::Success);

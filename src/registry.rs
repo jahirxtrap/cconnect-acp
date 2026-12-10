@@ -1,23 +1,17 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::Cursor;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use ureq::Agent;
 
 use crate::config::agents_dir;
+use crate::net::{download, executable, unpack, verify};
 
 const REGISTRY_URL: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
-const DOWNLOAD_LIMIT: u64 = 1 << 30;
 const RECORD: &str = "agent.json";
 const REQUIREMENT_END: &[char] = &['=', '<', '>', '!', '~', '[', ';', '@', ' '];
 
@@ -216,12 +210,6 @@ fn program(name: &str) -> Option<PathBuf> {
         .find_map(|folder| extensions.iter().map(|extension| folder.join(format!("{name}{extension}"))).find(|path| path.is_file()))
 }
 
-fn download(url: &str) -> Result<Vec<u8>> {
-    let agent: Agent = Agent::config_builder().https_only(true).build().into();
-    let mut response = agent.get(url).call().with_context(|| format!("could not download {url}"))?;
-    Ok(response.body_mut().with_config().limit(DOWNLOAD_LIMIT).read_to_vec()?)
-}
-
 fn inside(command: &str) -> Result<PathBuf> {
     let path = PathBuf::from(command.replace('\\', "/"));
     let parts: Vec<Component> = path.components().filter(|part| !matches!(part, Component::CurDir)).collect();
@@ -238,20 +226,11 @@ fn variables(env: &BTreeMap<String, String>) -> Variables {
 fn install_binary(binary: &Binary, target: &Path) -> Result<Installed> {
     let data = download(&binary.archive)?;
     if let Some(expected) = &binary.sha256 {
-        let actual: String = Sha256::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect();
-        if !actual.eq_ignore_ascii_case(expected) {
-            bail!("{} does not match its checksum", binary.archive);
-        }
+        verify(&data, expected, &binary.archive)?;
     }
     let program = target.join(inside(&binary.cmd)?);
-    let name = binary.archive.rsplit('/').next().unwrap_or_default().to_lowercase();
-    if name.ends_with(".zip") {
-        zip::ZipArchive::new(Cursor::new(data))?.extract(target)?;
-    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        tar::Archive::new(GzDecoder::new(Cursor::new(data))).unpack(target)?;
-    } else if name.ends_with(".tar") {
-        tar::Archive::new(Cursor::new(data)).unpack(target)?;
-    } else {
+    let name = binary.archive.rsplit('/').next().unwrap_or_default().to_owned();
+    if !unpack(data.clone(), &name, target)? {
         fs::create_dir_all(program.parent().unwrap_or(target))?;
         fs::write(&program, data)?;
     }
@@ -263,18 +242,6 @@ fn install_binary(binary: &Binary, target: &Path) -> Result<Installed> {
     Ok((command, variables(&binary.env)))
 }
 
-#[cfg(unix)]
-fn executable(path: &Path) -> Result<()> {
-    let mut permissions = fs::metadata(path)?.permissions();
-    permissions.set_mode(permissions.mode() | 0o111);
-    fs::set_permissions(path, permissions)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn executable(_: &Path) -> Result<()> {
-    Ok(())
-}
 
 fn run(command: &mut Command) -> Result<()> {
     let output = command.output().context("could not run the installer")?;

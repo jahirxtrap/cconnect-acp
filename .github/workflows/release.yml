@@ -105,6 +105,10 @@ jobs:
           path: release
           merge-multiple: true
 
+      - name: List the checksums
+        working-directory: release
+        run: sha256sum * > sha256sums.txt
+
       - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Publish to PyPI

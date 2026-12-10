@@ -5,7 +5,8 @@ use anyhow::Result;
 use crossterm::terminal::size;
 use unicode_width::UnicodeWidthStr;
 
-use crate::acp::CLIENT_NAME;
+use crate::acp::{CLIENT_NAME, CLIENT_VERSION};
+use crate::update::{self, Outcome};
 use crate::catalog::{Listing, installed_listings, listings};
 use crate::registry::{self, Entry, Launch};
 use crate::ui::screen::paint;
@@ -98,7 +99,7 @@ pub fn search(printer: &Printer, query: &[String]) -> ExitCode {
     }
     printer.agents(&listed);
     printer.blank();
-    printer.hint("Install one with", format!("{CLIENT_NAME} install <agent>"));
+    printer.hint("Install one with", format!("{CLIENT_NAME} agent install <agent>"));
     ExitCode::SUCCESS
 }
 
@@ -119,7 +120,7 @@ fn install_entry(printer: &Printer, entry: &Entry) -> Option<Launch> {
 fn install_id(printer: &Printer, entries: &[Entry], id: &str) -> Option<Launch> {
     let Some(entry) = entries.iter().find(|entry| entry.id == id) else {
         printer.failed(format!("{id} is not in the ACP registry"));
-        printer.hint("Browse it with", format!("{CLIENT_NAME} search"));
+        printer.hint("Browse it with", format!("{CLIENT_NAME} agent search"));
         return None;
     };
     if let Some(missing) = entry.missing() {
@@ -183,11 +184,25 @@ pub fn list(printer: &Printer) -> ExitCode {
     let installed = registry::installed_all();
     if installed.is_empty() {
         printer.failed("No agents installed".to_owned());
-        printer.hint("Browse the registry with", format!("{CLIENT_NAME} search"));
+        printer.hint("Browse the registry with", format!("{CLIENT_NAME} agent search"));
         return ExitCode::FAILURE;
     }
     let entries = registry::catalog().unwrap_or_default();
     printer.agents(&installed_listings(&entries, installed));
+    ExitCode::SUCCESS
+}
+
+pub fn update_self(printer: &Printer) -> ExitCode {
+    printer.line(vec![Span::new(format!("Current version: {CLIENT_VERSION}"), SECONDARY)]);
+    printer.line(vec![Span::new("Checking for updates…", SECONDARY)]);
+    match update::run() {
+        Ok(Outcome::Current(version)) => printer.done(format!("{CLIENT_NAME} is up to date ({version})")),
+        Ok(Outcome::Updated(version)) => printer.done(format!("Updated {CLIENT_NAME} from {CLIENT_VERSION} to {version}")),
+        Err(error) => {
+            printer.failed(format!("Could not update: {error:#}"));
+            return ExitCode::FAILURE;
+        }
+    }
     ExitCode::SUCCESS
 }
 

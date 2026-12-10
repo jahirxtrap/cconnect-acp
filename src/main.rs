@@ -9,6 +9,8 @@ mod registry;
 mod rpc;
 mod terminals;
 mod ui;
+mod update;
+mod net;
 
 use std::env::current_dir;
 use std::path::PathBuf;
@@ -57,6 +59,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    #[command(about = "Update cconnect-acp to its latest version")]
+    Update,
+    #[command(about = "Manage the agents from the ACP registry")]
+    Agent {
+        #[command(subcommand)]
+        action: AgentAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentAction {
     #[command(about = "Browse the ACP registry, or search it")]
     Search {
         #[arg(value_name = "text")]
@@ -87,11 +100,16 @@ fn main() -> ExitCode {
     let theme = cli.theme.unwrap_or_else(|| config.theme());
     let printer = Printer::new(theme);
     match cli.command {
-        Some(Action::Search { query }) => return cli::search(&printer, &query),
-        Some(Action::Install { agents }) => return cli::install(&printer, &agents),
-        Some(Action::Update { agents }) => return cli::update(&printer, &agents),
-        Some(Action::Remove { agents }) => return cli::remove(&printer, &agents),
-        Some(Action::List) => return cli::list(&printer),
+        Some(Action::Update) => return cli::update_self(&printer),
+        Some(Action::Agent { action }) => {
+            return match action {
+                AgentAction::Search { query } => cli::search(&printer, &query),
+                AgentAction::Install { agents } => cli::install(&printer, &agents),
+                AgentAction::Update { agents } => cli::update(&printer, &agents),
+                AgentAction::Remove { agents } => cli::remove(&printer, &agents),
+                AgentAction::List => cli::list(&printer),
+            };
+        }
         None => {}
     }
     let launch = match (cli.run.is_empty(), cli.agent) {
@@ -111,7 +129,7 @@ fn main() -> ExitCode {
     let outcome = current_dir()
         .map(|folder| acp::absolute(cli.cwd.unwrap_or(folder)))
         .map_err(Error::from)
-        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen)))
+        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, config.auto_updates)))
         .map(|()| ExitCode::SUCCESS);
     cli::result(&printer, outcome)
 }
