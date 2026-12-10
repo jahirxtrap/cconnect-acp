@@ -95,8 +95,8 @@ it alone, the way a program that launches cconnect-acp expects.
 | `Shift+Enter`, `\` then `Enter` | New line |
 | `Esc` | Stop the turn; queued messages come back to the box |
 | `Shift+Tab` | Next session mode |
-| `Ctrl+O` | Expand or collapse tool output and thoughts |
-| A click, in full screen | Expand or collapse that tool result or thought; a web link opens in the browser and a file link opens its folder |
+| `Ctrl+O` | Expand or collapse tool output, and show the latest thought |
+| A click, in full screen | Expand or collapse that tool result; a web link opens in the browser and a file link opens its folder |
 | A drag, double or triple click, in full screen | Select text, a word or a line; it is copied when you let go |
 | `Ctrl+C`, `Ctrl+Shift+C` with a selection | Copy it; `Esc` clears it and `Shift` with the arrows extends it |
 | `↑` `↓` | Move through the message, then through what you sent |
@@ -112,7 +112,7 @@ it alone, the way a program that launches cconnect-acp expects.
 | `/resume` | Resume one of the agent's sessions |
 | `/clear` | Start a new session |
 | `/model`, `/effort`, `/mode` | Change the model, the thinking level or the mode, when the agent offers them |
-| `/config` | The settings: theme, renderer, copy on select, auto-scroll and updates |
+| `/config` | The settings: verbose output, copy on select, auto-scroll, updates, theme and renderer |
 | `/theme` | Pick one of Claude Code's themes |
 | `/tui [default\|fullscreen]` | Switch the renderer without leaving |
 | `/exit` | Exit |
@@ -169,6 +169,7 @@ Settings live in `config.json`, which the options above override for one run:
 |---|---|---|
 | `theme` | from `COLORFGBG`, else `dark` | One of the six themes; `/theme` writes it |
 | `fullscreen` | `false` | Start in full screen; `/tui` writes it |
+| `verbose` | `false` | Show every thought and tool output in full, as Claude Code's verbose output |
 | `copy_on_select` | `true` | Copy a mouse selection as soon as you let go, in full screen |
 | `auto_scroll` | `true` | Follow new messages to the bottom, in full screen |
 | `auto_updates` | `true` | Update cconnect-acp in the background when it starts |

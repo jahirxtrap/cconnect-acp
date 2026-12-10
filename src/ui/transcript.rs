@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::mem;
 use std::path::{MAIN_SEPARATOR, Path};
 use std::time::Duration;
 
@@ -35,6 +36,14 @@ pub struct View<'a> {
     pub terminals: Option<&'a Terminals>,
     pub opened: &'a HashSet<usize>,
     pub base: usize,
+    pub verbose: bool,
+    pub last_thought: Option<usize>,
+}
+
+impl View<'_> {
+    fn shows_thought(&self, index: usize) -> bool {
+        self.verbose || (self.expanded && self.last_thought == Some(self.base + index))
+    }
 }
 
 pub struct Block {
@@ -49,39 +58,20 @@ pub fn blocks(entries: &[Entry], view: &View) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut index = 0;
     let opened = |index: usize| view.opened.contains(&(view.base + index));
+    let hidden = |index: usize| matches!(entries[index].item, Item::Thought(_)) && !view.shows_thought(index);
     while index < entries.len() {
         let start = index;
         let mut lines = Vec::new();
-        if !matches!(entries[index].item, Item::Interrupted | Item::Info(_) | Item::Failure(_)) {
-            lines.push(Line::blank());
-        }
-        match &entries[index].item {
-            Item::Tool(call) if !view.expanded && !opened(index) && groups(call, view) => {
-                let mut calls = Vec::new();
-                while let Some(Entry { item: Item::Tool(call), .. }) = entries.get(index)
-                    && !opened(index)
-                    && groups(call, view)
-                {
-                    calls.push(call.as_ref());
-                    index += 1;
-                }
-                lines.extend(group(&calls, view));
+        if hidden(index) {
+            index += 1;
+        } else {
+            if !matches!(entries[index].item, Item::Interrupted | Item::Info(_) | Item::Failure(_)) {
+                lines.push(Line::blank());
             }
-            _ if opened(index) => {
-                lines.extend(item(&entries[index], &View { expanded: true, ..view.clone() }));
-                index += 1;
-                if !opened(index) {
-                    lines.push(Line::blank());
-                }
-                lines = lines.into_iter().map(|line| line.shaded(Role::UserMessageBackgroundHover)).collect();
-            }
-            _ => {
-                lines.extend(item(&entries[index], view));
-                index += 1;
-            }
+            index = render(entries, index, view, &mut lines, &opened, &hidden);
         }
         let settled = entries[start..index].iter().all(|entry| entry.sealed && !running(&entry.item));
-        let folds = matches!(entries[start].item, Item::Tool(_) | Item::Thought(_));
+        let folds = matches!(entries[start].item, Item::Tool(_));
         blocks.push(Block {
             lines,
             count: index - start,
@@ -91,6 +81,43 @@ pub fn blocks(entries: &[Entry], view: &View) -> Vec<Block> {
         });
     }
     blocks
+}
+
+fn render(
+    entries: &[Entry],
+    mut index: usize,
+    view: &View,
+    lines: &mut Vec<Line>,
+    opened: &impl Fn(usize) -> bool,
+    hidden: &impl Fn(usize) -> bool,
+) -> usize {
+    match &entries[index].item {
+        Item::Tool(call) if !view.expanded && !opened(index) && groups(call, view) => {
+            let mut calls = Vec::new();
+            while let Some(entry) = entries.get(index) {
+                match &entry.item {
+                    Item::Tool(call) if !opened(index) && groups(call, view) => calls.push(call.as_ref()),
+                    Item::Thought(_) if hidden(index) => {}
+                    _ => break,
+                }
+                index += 1;
+            }
+            lines.extend(group(&calls, view));
+        }
+        _ if opened(index) => {
+            lines.extend(item(&entries[index], &View { expanded: true, ..view.clone() }));
+            index += 1;
+            if !opened(index) {
+                lines.push(Line::blank());
+            }
+            *lines = mem::take(lines).into_iter().map(|line| line.shaded(Role::UserMessageBackgroundHover)).collect();
+        }
+        _ => {
+            lines.extend(item(&entries[index], view));
+            index += 1;
+        }
+    }
+    index
 }
 
 fn item(entry: &Entry, view: &View) -> Vec<Line> {
@@ -125,10 +152,6 @@ pub fn user(text: &str, width: usize) -> Vec<Line> {
 
 fn thought(text: &str, view: &View) -> Vec<Line> {
     let style = SECONDARY.italic();
-    if !view.expanded {
-        let hint = (!view.collapsed).then(|| Span::new(format!(" {EXPAND}"), SECONDARY));
-        return vec![Line::new([Span::new("∴ Thinking", style)].into_iter().chain(hint).collect())];
-    }
     let mut lines = vec![Line::new(vec![Span::new("∴ Thinking…", style)]), Line::blank()];
     lines.extend(wrap(&[Span::new(plain(text).trim(), SECONDARY)], view.width, &[Span::plain(INDENT)], &[Span::plain(INDENT)]));
     lines

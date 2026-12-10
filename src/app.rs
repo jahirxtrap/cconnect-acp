@@ -79,6 +79,7 @@ const COMMANDS: [(&str, &str); 10] = [
 const TUI: &str = "/tui";
 const RENDERERS: [&str; 2] = ["default", "fullscreen"];
 const AUTO_UPDATES_LABEL: &str = "Auto-updates";
+const VERBOSE_LABEL: &str = "Verbose output";
 const COPY_ON_SELECT_LABEL: &str = "Copy on select";
 const AUTO_SCROLL_LABEL: &str = "Auto-scroll";
 
@@ -117,11 +118,12 @@ enum Pending {
 
 #[derive(Clone, Copy)]
 enum Setting {
-    Theme,
-    Renderer,
+    Verbose,
     CopyOnSelect,
     AutoScroll,
     AutoUpdates,
+    Theme,
+    Renderer,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -215,6 +217,7 @@ pub struct App {
     auto_updates: bool,
     copy_on_select: bool,
     auto_scroll: bool,
+    verbose: bool,
 }
 
 pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme, fullscreen: bool, config: &Config, fixed: Fixed) -> Result<()> {
@@ -274,6 +277,7 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         auto_updates,
         copy_on_select: config.copy_on_select,
         auto_scroll: config.auto_scroll,
+        verbose: config.verbose,
         stable_until: 0,
         stable_lines: Vec::new(),
         stable_origins: Vec::new(),
@@ -367,7 +371,9 @@ impl App {
             width,
             cwd: &self.cwd,
             agent: self.agent_name(),
-            expanded: self.expanded,
+            expanded: self.expanded || self.verbose,
+            verbose: self.verbose,
+            last_thought: self.chat.entries.iter().rposition(|entry| matches!(entry.item, Item::Thought(_))),
             collapsed: self.screen.fullscreen,
             settled: self.turn.is_none() && !self.opening,
             terminals: self.agent.as_ref().map(|agent| agent.terminals.as_ref()),
@@ -1253,6 +1259,12 @@ impl App {
                 }
             }
             Pending::Config(settings) => match settings.get(index) {
+                Some(Setting::Verbose) => {
+                    self.verbose = !self.verbose;
+                    config::save(config::VERBOSE, self.verbose);
+                    self.reset(Some(Wipe::Screen));
+                    self.show_config();
+                }
                 Some(Setting::Theme) => self.pick_theme(),
                 Some(Setting::Renderer) => {
                     let next = RENDERERS[usize::from(!self.screen.fullscreen)];
@@ -1296,11 +1308,15 @@ impl App {
     fn show_config(&mut self) {
         let switch = |on: bool| if on { "on" } else { "off" }.to_owned();
         let fullscreen = self.screen.fullscreen.then_some([Setting::CopyOnSelect, Setting::AutoScroll]);
-        let settings: Vec<Setting> =
-            [Setting::Theme, Setting::Renderer].into_iter().chain(fullscreen.into_iter().flatten()).chain([Setting::AutoUpdates]).collect();
+        let settings: Vec<Setting> = [Setting::Verbose]
+            .into_iter()
+            .chain(fullscreen.into_iter().flatten())
+            .chain([Setting::AutoUpdates, Setting::Theme, Setting::Renderer])
+            .collect();
         let choices = settings
             .iter()
             .map(|setting| match setting {
+                Setting::Verbose => Choice::new(VERBOSE_LABEL.to_owned(), Some(switch(self.verbose))),
                 Setting::Theme => Choice::new("Theme".to_owned(), Some(self.screen.theme.label().to_owned())),
                 Setting::Renderer => Choice::new("Terminal UI renderer".to_owned(), Some(self.renderer().to_owned())),
                 Setting::CopyOnSelect => Choice::new(COPY_ON_SELECT_LABEL.to_owned(), Some(switch(self.copy_on_select))),
