@@ -1,3 +1,4 @@
+pub mod command_search;
 pub mod dialog;
 pub mod editor;
 pub mod highlight;
@@ -6,6 +7,7 @@ pub mod menu;
 pub mod panel;
 pub mod screen;
 pub mod scroll;
+pub mod settings;
 pub mod status;
 pub mod style;
 pub mod text;

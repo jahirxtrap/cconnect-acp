@@ -9,6 +9,7 @@ use agent_client_protocol_schema::v1::{
     AvailableCommand, PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest, SelectedPermissionOutcome,
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
     SessionConfigSelectOptions, SessionConfigValueId, SessionId, SessionInfo, SessionModeId, SessionModeState, SessionUpdate, StopReason,
+    UsageUpdate,
 };
 use anyhow::Result;
 use crossterm::event::{Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -20,23 +21,26 @@ use icu_locale_core::Locale;
 use jiff::ZonedDateTime;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
+use unicode_width::UnicodeWidthStr;
 use tokio::time::{Instant as Deadline, interval, sleep_until};
 
 use crate::acp::{Agent, Event, Opened, home_relative, session_title};
 use crate::chat::{Chat, Item};
 use crate::catalog::{self, ADD, DISCOVER, INSTALLED, Listing, listings};
 use crate::clipboard;
-use crate::config::{self, Config};
+use crate::config::{self, AUTO_SCROLL, AUTO_UPDATES, COPY_ON_SELECT, Config, FULLSCREEN, THEME, VERBOSE};
 use crate::custom;
 use crate::ui::panel::{Outcome, Panel};
 use crate::files;
 use crate::registry::{self, Entry, Launch};
 use crate::update;
+use crate::ui::command_search;
 use crate::ui::dialog::{Choice, Dialog};
 use crate::ui::editor::{Editor, rule};
 use crate::ui::menu::{Menu, Suggestion};
 use crate::ui::screen::{Cursor, Screen, Wipe};
 use crate::ui::scroll::{Clicks, Point, Selection, Unit, Wheel};
+use crate::ui::settings::{Entry as Setting, Outcome as SettingsOutcome, Page, Settings, Tab as SettingsTab, Value};
 use crate::ui::status::{DONE, Mode, Status, VERBS, notice, spinner};
 use crate::ui::style::{Role, SECONDARY, Style, Theme};
 use crate::ui::text::{Line, Span, truncate, wrap};
@@ -64,11 +68,11 @@ const NO_AGENT: &str = "No agent open · /agent installs or opens one";
 const COMMANDS: [(&str, &str); 10] = [
     ("/agent", "Open, install, update or remove agents"),
     ("/clear", "Start a new session"),
-    ("/config", "Open config panel"),
-    ("/effort", "Change the thinking level"),
+    ("/config", "Open settings"),
+    ("/effort", EFFORT_TITLE),
     ("/exit", "Exit"),
-    ("/mode", "Change the session mode"),
-    ("/model", "Change the model"),
+    ("/mode", MODE_TITLE),
+    ("/model", MODEL_TITLE),
     ("/resume", "Resume a previous session"),
     ("/theme", "Change the theme"),
     ("/tui", "Set the terminal UI renderer (default | fullscreen)"),
@@ -79,6 +83,20 @@ const AUTO_UPDATES_LABEL: &str = "Auto-updates";
 const VERBOSE_LABEL: &str = "Verbose output";
 const COPY_ON_SELECT_LABEL: &str = "Copy on select";
 const AUTO_SCROLL_LABEL: &str = "Auto-scroll";
+const THEME_LABEL: &str = "Theme";
+const RENDERER_LABEL: &str = "Terminal UI renderer";
+const MODEL_LABEL: &str = "Model";
+const EFFORT_LABEL: &str = "Effort";
+const MODE_LABEL: &str = "Mode";
+const MODEL_TITLE: &str = "Change the model";
+const EFFORT_TITLE: &str = "Change the thinking level";
+const MODE_TITLE: &str = "Change the session mode";
+const MODEL: &str = "model";
+const EFFORT: &str = "effort";
+const MODE: &str = "mode";
+const CONFIG_TAB: usize = 1;
+const USD: &str = "USD";
+const DISMISSED: &str = "Settings dialog dismissed";
 
 const UPDATING: &str = "Updating agents";
 const LOADING_AGENTS: &str = "Loading agents";
@@ -110,17 +128,6 @@ enum Pending {
     Mode(Vec<SessionModeId>),
     Option(SessionConfigId, Vec<SessionConfigValueId>),
     Theme,
-    Config(Vec<Setting>),
-}
-
-#[derive(Clone, Copy)]
-enum Setting {
-    Verbose,
-    CopyOnSelect,
-    AutoScroll,
-    AutoUpdates,
-    Theme,
-    Renderer,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -167,13 +174,15 @@ pub struct App {
     registry: Vec<Entry>,
     listed: Vec<Listing>,
     panel: Option<Panel>,
+    settings: Option<Settings>,
     form: Option<custom::Form>,
     catalog_tab: usize,
     early: Vec<(SessionId, SessionUpdate)>,
     modes: Option<SessionModeState>,
     options: Vec<SessionConfigOption>,
     commands: Vec<AvailableCommand>,
-    context: Option<u64>,
+    usage: Option<UsageUpdate>,
+    launched: Instant,
     files: Vec<String>,
     expanded: bool,
     top: Option<usize>,
@@ -244,13 +253,15 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         registry: Vec::new(),
         listed: Vec::new(),
         panel: None,
+        settings: None,
         form: None,
         catalog_tab: if registry::installed_all().is_empty() { DISCOVER } else { INSTALLED },
         early: Vec::new(),
         modes: None,
         options: Vec::new(),
         commands: Vec::new(),
-        context: None,
+        usage: None,
+        launched: Instant::now(),
         files: Vec::new(),
         expanded: false,
         top: None,
@@ -772,7 +783,7 @@ impl App {
         self.modes = None;
         self.options.clear();
         self.commands.clear();
-        self.context = None;
+        self.usage = None;
         self.early.clear();
         let wipe = self.header_done.then_some(Wipe::History);
         self.reset(wipe);
@@ -1166,9 +1177,7 @@ impl App {
                 MaybeUndefined::Null => self.title = None,
                 MaybeUndefined::Undefined => {}
             },
-            SessionUpdate::UsageUpdate(usage) if usage.size > 0 => {
-                self.context = Some(100u64.saturating_sub(usage.used.saturating_mul(100) / usage.size));
-            }
+            SessionUpdate::UsageUpdate(usage) if usage.size > 0 => self.usage = Some(usage),
             update => {
                 self.chat.apply(update, self.replaying);
             }
@@ -1229,41 +1238,12 @@ impl App {
             Pending::Theme => {
                 if let Some(theme) = Theme::ALL.get(index).copied() {
                     self.screen.theme = theme;
-                    config::save(config::THEME, theme);
+                    config::save(THEME, theme);
                     self.reset(Some(Wipe::Screen));
                 }
             }
-            Pending::Config(settings) => match settings.get(index) {
-                Some(Setting::Verbose) => {
-                    self.verbose = !self.verbose;
-                    config::save(config::VERBOSE, self.verbose);
-                    self.reset(Some(Wipe::Screen));
-                    self.show_config();
-                }
-                Some(Setting::Theme) => self.pick_theme(),
-                Some(Setting::Renderer) => {
-                    let next = RENDERERS[usize::from(!self.screen.fullscreen)];
-                    self.set_renderer(next);
-                    self.show_config();
-                }
-                Some(Setting::CopyOnSelect) => {
-                    self.copy_on_select = !self.copy_on_select;
-                    config::save(config::COPY_ON_SELECT, self.copy_on_select);
-                    self.show_config();
-                }
-                Some(Setting::AutoScroll) => {
-                    self.auto_scroll = !self.auto_scroll;
-                    config::save(config::AUTO_SCROLL, self.auto_scroll);
-                    self.show_config();
-                }
-                Some(Setting::AutoUpdates) => {
-                    self.auto_updates = !self.auto_updates;
-                    config::save(config::AUTO_UPDATES, self.auto_updates);
-                    self.show_config();
-                }
-                None => {}
-            },
         }
+        self.refresh_settings();
     }
 
     fn renderer(&self) -> &'static str {
@@ -1281,25 +1261,105 @@ impl App {
     }
 
     fn show_config(&mut self) {
-        let switch = |on: bool| if on { "on" } else { "off" }.to_owned();
-        let fullscreen = self.screen.fullscreen.then_some([Setting::CopyOnSelect, Setting::AutoScroll]);
-        let settings: Vec<Setting> = [Setting::Verbose]
-            .into_iter()
-            .chain(fullscreen.into_iter().flatten())
-            .chain([Setting::AutoUpdates, Setting::Theme, Setting::Renderer])
-            .collect();
-        let choices = settings
-            .iter()
-            .map(|setting| match setting {
-                Setting::Verbose => Choice::new(VERBOSE_LABEL.to_owned(), Some(switch(self.verbose))),
-                Setting::Theme => Choice::new("Theme".to_owned(), Some(self.screen.theme.label().to_owned())),
-                Setting::Renderer => Choice::new("Terminal UI renderer".to_owned(), Some(self.renderer().to_owned())),
-                Setting::CopyOnSelect => Choice::new(COPY_ON_SELECT_LABEL.to_owned(), Some(switch(self.copy_on_select))),
-                Setting::AutoScroll => Choice::new(AUTO_SCROLL_LABEL.to_owned(), Some(switch(self.auto_scroll))),
-                Setting::AutoUpdates => Choice::new(AUTO_UPDATES_LABEL.to_owned(), Some(switch(self.auto_updates))),
-            })
-            .collect();
-        self.show(Dialog::new("Settings".to_owned(), choices, "enter to change · esc to close"), Pending::Config(settings));
+        self.settings = Some(Settings::new(self.settings_tabs(), CONFIG_TAB));
+    }
+
+    fn close_settings(&mut self) {
+        self.settings = None;
+        self.chat.push(Item::Info(DISMISSED.to_owned()));
+    }
+
+    fn refresh_settings(&mut self) {
+        if self.settings.is_some() {
+            let tabs = self.settings_tabs();
+            if let Some(settings) = self.settings.as_mut() {
+                settings.refresh(tabs);
+            }
+        }
+    }
+
+    fn settings_tabs(&self) -> Vec<SettingsTab> {
+        let mut status = vec![("Version".to_owned(), env!("CARGO_PKG_VERSION").to_owned())];
+        if self.launch.is_some() {
+            status.push(("Agent".to_owned(), self.agent_label()));
+        }
+        if let Some(title) = &self.title {
+            status.push(("Session name".to_owned(), title.clone()));
+        }
+        if let Some(session) = &self.session {
+            status.push(("Session ID".to_owned(), session.0.to_string()));
+        }
+        status.push(("cwd".to_owned(), self.cwd.display().to_string()));
+        if let Some(model) = self.model_name() {
+            status.push(("Model".to_owned(), model));
+        }
+        if let Some(mode) = self.mode() {
+            status.push(("Mode".to_owned(), mode.name.to_owned()));
+        }
+        let pick = |category: &SessionConfigOptionCategory| self.option(category).and_then(current).map(|(_, choice, _)| choice.name.clone());
+        let setting = |id, label: &str, value| Setting { id, label: label.to_owned(), value };
+        let mut entries = vec![setting(VERBOSE, VERBOSE_LABEL, Value::Toggle(self.verbose))];
+        if self.screen.fullscreen {
+            entries.push(setting(COPY_ON_SELECT, COPY_ON_SELECT_LABEL, Value::Toggle(self.copy_on_select)));
+            entries.push(setting(AUTO_SCROLL, AUTO_SCROLL_LABEL, Value::Toggle(self.auto_scroll)));
+        }
+        entries.push(setting(AUTO_UPDATES, AUTO_UPDATES_LABEL, Value::Toggle(self.auto_updates)));
+        entries.push(setting(THEME, THEME_LABEL, Value::Pick(self.screen.theme.label().to_owned())));
+        entries.push(setting(FULLSCREEN, RENDERER_LABEL, Value::Pick(self.renderer().to_owned())));
+        if let Some(model) = pick(&SessionConfigOptionCategory::Model) {
+            entries.push(setting(MODEL, MODEL_LABEL, Value::Pick(model)));
+        }
+        if let Some(effort) = pick(&SessionConfigOptionCategory::ThoughtLevel) {
+            entries.push(setting(EFFORT, EFFORT_LABEL, Value::Pick(effort)));
+        }
+        if let Some(mode) = self.mode() {
+            entries.push(setting(MODE, MODE_LABEL, Value::Pick(mode.name.to_owned())));
+        }
+        let mut usage = Vec::new();
+        if let Some(cost) = self.usage.as_ref().and_then(|usage| usage.cost.as_ref()) {
+            let amount = if cost.currency == USD { format!("${:.4}", cost.amount) } else { format!("{:.4} {}", cost.amount, cost.currency) };
+            usage.push(("Total cost".to_owned(), amount));
+        }
+        usage.push(("Total duration (wall)".to_owned(), transcript::duration(self.launched.elapsed())));
+        let context = match &self.usage {
+            Some(usage) => format!("{} / {} tokens ({}%)", grouped(usage.used), grouped(usage.size), usage.used.saturating_mul(100) / usage.size.max(1)),
+            None => "No data yet".to_owned(),
+        };
+        usage.push(("Context".to_owned(), context));
+        vec![
+            SettingsTab { name: "Status", page: Page::Facts(status) },
+            SettingsTab { name: "Config", page: Page::Entries(entries) },
+            SettingsTab { name: "Usage", page: Page::Facts(usage) },
+        ]
+    }
+
+    fn change_setting(&mut self, id: &str) {
+        match id {
+            VERBOSE => {
+                self.verbose = !self.verbose;
+                config::save(VERBOSE, self.verbose);
+                self.reset(Some(Wipe::Screen));
+            }
+            COPY_ON_SELECT => {
+                self.copy_on_select = !self.copy_on_select;
+                config::save(COPY_ON_SELECT, self.copy_on_select);
+            }
+            AUTO_SCROLL => {
+                self.auto_scroll = !self.auto_scroll;
+                config::save(AUTO_SCROLL, self.auto_scroll);
+            }
+            AUTO_UPDATES => {
+                self.auto_updates = !self.auto_updates;
+                config::save(AUTO_UPDATES, self.auto_updates);
+            }
+            THEME => self.pick_theme(),
+            FULLSCREEN => self.set_renderer(RENDERERS[usize::from(!self.screen.fullscreen)]),
+            MODEL => self.pick_option(SessionConfigOptionCategory::Model, MODEL_TITLE),
+            EFFORT => self.pick_option(SessionConfigOptionCategory::ThoughtLevel, EFFORT_TITLE),
+            MODE => self.pick_mode(),
+            _ => {}
+        }
+        self.refresh_settings();
     }
 
     fn set_renderer(&mut self, wanted: &str) {
@@ -1311,7 +1371,7 @@ impl App {
             wanted => {
                 let fullscreen = wanted == RENDERERS[1];
                 if self.screen.switch(fullscreen).is_ok() {
-                    config::save(config::FULLSCREEN, fullscreen);
+                    config::save(FULLSCREEN, fullscreen);
                     self.reset(Some(Wipe::History));
                 }
                 return;
@@ -1454,13 +1514,13 @@ impl App {
 
     fn pick_mode(&mut self) {
         let Some(modes) = &self.modes else {
-            self.pick_option(SessionConfigOptionCategory::Mode, "Change the session mode");
+            self.pick_option(SessionConfigOptionCategory::Mode, MODE_TITLE);
             return;
         };
         let current = modes.available_modes.iter().position(|mode| mode.id == modes.current_mode_id);
         let choices = modes.available_modes.iter().map(|mode| Choice::new(mode.name.clone(), mode.description.clone())).collect();
         let ids = modes.available_modes.iter().map(|mode| mode.id.clone()).collect();
-        self.show(Dialog::pick("Change the session mode", choices, current), Pending::Mode(ids));
+        self.show(Dialog::pick(MODE_TITLE, choices, current), Pending::Mode(ids));
     }
 
     fn set_mode(&mut self, id: SessionModeId) {
@@ -1554,8 +1614,8 @@ impl App {
             "/clear" if self.turn.is_none() => self.open_session(None),
             "/resume" if self.turn.is_none() => self.list_sessions(),
             "/agent" if self.turn.is_none() => self.fetch_catalog(),
-            "/model" => self.pick_option(SessionConfigOptionCategory::Model, "Change the model"),
-            "/effort" => self.pick_option(SessionConfigOptionCategory::ThoughtLevel, "Change the thinking level"),
+            "/model" => self.pick_option(SessionConfigOptionCategory::Model, MODEL_TITLE),
+            "/effort" => self.pick_option(SessionConfigOptionCategory::ThoughtLevel, EFFORT_TITLE),
             "/mode" => self.pick_mode(),
             "/theme" => self.pick_theme(),
             "/config" => self.show_config(),
@@ -1620,6 +1680,14 @@ impl App {
             self.panel_key(key);
             return;
         }
+        if let Some(settings) = self.settings.as_mut() {
+            match settings.key(key) {
+                SettingsOutcome::Stay => {}
+                SettingsOutcome::Close => self.close_settings(),
+                SettingsOutcome::Change(id) => self.change_setting(id),
+            }
+            return;
+        }
         if let Some(menu) = self.menu.as_mut() {
             match key.code {
                 KeyCode::Up => return menu.up(),
@@ -1681,6 +1749,8 @@ impl App {
             self.close_dialog();
         } else if self.panel.is_some() {
             self.panel = None;
+        } else if self.settings.is_some() {
+            self.close_settings();
         } else if !self.editor.is_empty() {
             self.editor.set(String::new());
             self.menu = None;
@@ -1698,32 +1768,32 @@ impl App {
             self.menu = None;
             return;
         };
-        let items = match token.strip_prefix('/') {
-            Some(name) => self.command_items(name),
-            None => files::matching(&self.files, &token[1..])
-                .into_iter()
-                .map(|path| Suggestion { name: format!("@{path}"), description: String::new() })
-                .collect(),
+        let (items, widest) = match token.strip_prefix('/') {
+            Some(name) => {
+                let all = self.all_commands();
+                let widest = all.iter().map(|item| item.name.width()).max().unwrap_or(0);
+                (command_search::search(name, all.iter().map(|item| &item.name[1..])).into_iter().map(|index| all[index].clone()).collect(), widest)
+            }
+            None => {
+                let items: Vec<Suggestion> = files::matching(&self.files, &token[1..])
+                    .into_iter()
+                    .map(|path| Suggestion { name: format!("@{path}"), description: String::new() })
+                    .collect();
+                let widest = items.iter().map(|item| item.name.width()).max().unwrap_or(0);
+                (items, widest)
+            }
         };
         let selected = self.menu.as_ref().filter(|menu| menu.start == start).map_or(0, |menu| menu.selected);
-        self.menu = (!items.is_empty()).then(|| Menu { selected: selected.min(items.len() - 1), ..Menu::new(items, start) });
+        self.menu = (!items.is_empty()).then(|| Menu { selected: selected.min(items.len() - 1), ..Menu::new(items, start, widest) });
     }
 
-    fn command_items(&self, typed: &str) -> Vec<Suggestion> {
-        let typed = typed.to_lowercase();
-        let local = self.local_commands().into_iter().map(|(name, description)| (name.to_owned(), description.to_owned()));
-        let remote = self.commands.iter().map(|command| (format!("/{}", command.name), command.description.clone()));
-        let mut items: Vec<(usize, Suggestion)> = local
-            .chain(remote)
-            .filter_map(|(name, description)| {
-                let lower = name[1..].to_lowercase();
-                let rank = if lower.starts_with(&typed) { 0 } else if lower.contains(&typed) { 1 } else { return None };
-                Some((rank, Suggestion { name, description }))
-            })
-            .collect();
-        items.sort_by(|(rank, left), (other, right)| rank.cmp(other).then_with(|| left.name.cmp(&right.name)));
-        items.dedup_by(|(_, left), (_, right)| left.name == right.name);
-        items.into_iter().map(|(_, item)| item).collect()
+    fn all_commands(&self) -> Vec<Suggestion> {
+        let local = self.local_commands().into_iter().map(|(name, description)| Suggestion { name: name.to_owned(), description: description.to_owned() });
+        let remote = self.commands.iter().map(|command| Suggestion { name: format!("/{}", command.name), description: command.description.clone() });
+        let mut items: Vec<Suggestion> = local.chain(remote).collect();
+        items.sort_by(|left, right| left.name.cmp(&right.name));
+        items.dedup_by(|left, right| left.name == right.name);
+        items
     }
 
     fn complete(&mut self, submit: bool) {
@@ -1754,7 +1824,7 @@ impl App {
         Status {
             cwd: &self.cwd_label,
             model: None,
-            context: self.context,
+            context: self.usage.as_ref().map(|usage| 100u64.saturating_sub(usage.used.saturating_mul(100) / usage.size)),
             effort: effort.map(|(index, choice, count)| (choice.name.clone(), index, count)),
             mode: self.mode(),
             busy: self.turn.is_some(),
@@ -1763,17 +1833,21 @@ impl App {
         }
     }
 
-    fn header(&self, width: usize) -> Vec<Line> {
+    fn agent_label(&self) -> String {
         let version = match (self.agent.as_ref().and_then(|agent| agent.info.agent_info.as_ref()), &self.launch) {
             (Some(info), _) => Some(info.version.clone()),
             (None, Some(launch)) => launch.version.clone(),
             (None, None) => None,
         };
-        let mut agent = match (self.launch.is_some(), version) {
+        match (self.launch.is_some(), version) {
             (false, _) => "No agent".to_owned(),
             (true, Some(version)) => format!("{} v{version}", self.agent_name()),
             (true, None) => self.agent_name(),
-        };
+        }
+    }
+
+    fn header(&self, width: usize) -> Vec<Line> {
+        let mut agent = self.agent_label();
         if let Some(model) = self.model_name() {
             agent.push_str(&format!(" · {model}"));
         }
@@ -1805,7 +1879,11 @@ impl App {
             return (lines, cursor);
         }
         if let Some(panel) = &self.panel {
-            lines.extend(panel.lines(width, height.saturating_sub(lines.len())));
+            lines.extend(panel.lines(width, height.saturating_sub(lines.len()), self.screen.fullscreen));
+            return (lines, None);
+        }
+        if let Some(settings) = &self.settings {
+            lines.extend(settings.lines(width, height.saturating_sub(lines.len()), self.screen.fullscreen));
             return (lines, None);
         }
         let model = self.model_name();
@@ -1830,11 +1908,11 @@ impl App {
         lines.extend(field);
         lines.push(rule(width, Some(Role::PromptBorder)));
         match &self.menu {
-            Some(menu) => lines.extend(menu.lines(width, height)),
-            None if self.exit_armed.is_some() => {
+            Some(menu) if !self.screen.fullscreen => lines.extend(menu.lines(width, height, false)),
+            _ if self.exit_armed.is_some() => {
                 lines.push(Line::new(vec![Span::new("  Press Ctrl-C again to exit", SECONDARY)]));
             }
-            None => lines.extend(status.lines(width, self.screen.fullscreen)),
+            _ => lines.extend(status.lines(width, self.screen.fullscreen)),
         }
         (lines, cursor)
     }
@@ -1925,7 +2003,8 @@ impl App {
         frame.resize(viewport, Line::blank());
         self.frame_sticky = None;
         self.frame_pill = None;
-        if self.top.is_some() && viewport > 0 {
+        let prompt_top = bottom.iter().position(|line| *line == rule(width, Some(Role::PromptBorder))).map(|row| viewport + row);
+        if self.menu.is_none() && self.top.is_some() && viewport > 0 {
             if let Some((row, text)) = self.sticky(start) {
                 frame[0] = sticky_line(&text, width, self.hover == Some(Target::Sticky));
                 self.frame_sticky = Some(row);
@@ -1939,8 +2018,26 @@ impl App {
             }
         }
         frame.extend(bottom);
+        if let (Some(menu), Some(end)) = (&self.menu, prompt_top) {
+            let overlay: Vec<Line> = iter::once(Line::blank()).chain(menu.lines(width, height, true)).collect();
+            let from = end.saturating_sub(overlay.len());
+            let skip = overlay.len() - (end - from);
+            frame.splice(from..end, overlay.into_iter().skip(skip));
+        }
         self.screen.full(&frame, cursor.map(|(row, column)| (viewport + row, column)))
     }
+}
+
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 fn plural(count: usize, word: &str) -> String {

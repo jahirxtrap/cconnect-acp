@@ -17,6 +17,27 @@ const COLUMN_GAP: usize = 2;
 const VISIBLE_ROWS: usize = 6;
 const CLEAR_HINT: &str = "esc to clear";
 
+const FULLSCREEN_EDGE: &str = "▔";
+const FOCUSED_TAB: Style = Style::new().fg(Role::InverseText).bg(Role::Suggestion).bold();
+
+pub fn top_border(width: usize, fullscreen: bool) -> Line {
+    if fullscreen { Line::new(vec![Span::plain(FULLSCREEN_EDGE.repeat(width))]) } else { rule(width, None) }
+}
+
+pub fn tab_bar<'a>(title: &str, names: impl Iterator<Item = &'a str>, active: usize, focused: bool) -> Line {
+    let mut bar = vec![Span::plain(INDENT), Span::new(title, BOLD), Span::plain(" ")];
+    for (index, name) in names.enumerate() {
+        let style = match (index == active, focused) {
+            (true, true) => FOCUSED_TAB,
+            (true, false) => BOLD.inverse(),
+            _ => Style::new(),
+        };
+        bar.push(Span::new(format!(" {name} "), style));
+        bar.push(Span::plain(" "));
+    }
+    Line::new(bar)
+}
+
 pub struct Row {
     pub key: String,
     pub label: String,
@@ -132,16 +153,10 @@ impl Panel {
         Outcome::Stay
     }
 
-    pub fn lines(&self, width: usize, height: usize) -> Vec<Line> {
+    pub fn lines(&self, width: usize, height: usize, fullscreen: bool) -> Vec<Line> {
         let tab = self.current();
-        let mut lines = vec![rule(width, None)];
-        let mut bar = vec![Span::plain(INDENT), Span::new(self.title, BOLD), Span::plain(" ")];
-        for (index, other) in self.tabs.iter().enumerate() {
-            let style = if index == self.tab { BOLD.inverse() } else { Style::new() };
-            bar.push(Span::new(format!(" {} ", other.name), style));
-            bar.push(Span::plain(" "));
-        }
-        lines.push(Line::new(bar));
+        let mut lines = vec![top_border(width, fullscreen)];
+        lines.push(tab_bar(self.title, self.tabs.iter().map(|tab| tab.name), self.tab, false));
         lines.push(Line::blank());
         lines.push(Line::new(vec![Span::new(format!("{INDENT}{}", truncate(&tab.summary, width.saturating_sub(2))), SECONDARY)]));
         lines.push(Line::blank());

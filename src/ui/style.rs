@@ -22,6 +22,7 @@ pub enum Role {
     UserMessageBackground,
     UserMessageBackgroundHover,
     SelectionBg,
+    InverseText,
     Faint,
     Link,
     Keyword,

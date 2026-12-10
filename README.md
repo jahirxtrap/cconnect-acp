@@ -100,7 +100,7 @@ it alone, the way a program that launches cconnect-acp expects.
 | A drag, double or triple click, in full screen | Select text, a word or a line; it is copied when you let go |
 | `Ctrl+C`, `Ctrl+Shift+C` with a selection | Copy it; `Esc` clears it and `Shift` with the arrows extends it |
 | `↑` `↓` | Move through the message, then through what you sent |
-| `/` | The agent's commands and these below |
+| `/` | The agent's commands and these below, matched as Claude Code does, above the box in full screen |
 | `@` | Suggest a file from the folder |
 | `PageUp` `PageDown`, the wheel | Scroll the conversation in full screen |
 | `Ctrl+Home` `Ctrl+End` | Jump to the top or back to the bottom in full screen |
@@ -112,7 +112,7 @@ it alone, the way a program that launches cconnect-acp expects.
 | `/resume` | Resume one of the agent's sessions |
 | `/clear` | Start a new session |
 | `/model`, `/effort`, `/mode` | Change the model, the thinking level or the mode, when the agent offers them |
-| `/config` | The settings: verbose output, copy on select, auto-scroll, updates, theme and renderer |
+| `/config` | Claude Code's settings panel: Status, Config with search (verbose output, copy on select, auto-scroll, updates, theme, renderer and the agent's model, thinking level and mode) and Usage |
 | `/theme` | Pick one of Claude Code's themes |
 | `/tui [default\|fullscreen]` | Switch the renderer without leaving |
 | `/exit` | Exit |
