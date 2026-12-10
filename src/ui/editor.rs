@@ -1,0 +1,231 @@
+use unicode_width::UnicodeWidthChar;
+
+use super::style::{Role, Style};
+use super::text::{Line, Span};
+
+const PROMPT: &str = "❯ ";
+const HANG: &str = "  ";
+
+#[derive(Default)]
+pub struct Editor {
+    pub text: String,
+    cursor: usize,
+    history: Vec<String>,
+    recalled: Option<usize>,
+    draft: String,
+}
+
+impl Editor {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn set(&mut self, text: String) {
+        self.cursor = text.len();
+        self.text = text;
+        self.recalled = None;
+    }
+
+    pub fn take(&mut self) -> String {
+        let text = std::mem::take(&mut self.text);
+        self.cursor = 0;
+        self.recalled = None;
+        if !text.trim().is_empty() && self.history.last() != Some(&text) {
+            self.history.push(text.clone());
+        }
+        text
+    }
+
+    pub fn remember(&mut self, text: &str) {
+        if self.history.last().map(String::as_str) != Some(text) {
+            self.history.push(text.to_owned());
+        }
+    }
+
+    pub fn insert(&mut self, piece: &str) {
+        let piece = piece.replace("\r\n", "\n").replace('\r', "\n");
+        self.text.insert_str(self.cursor, &piece);
+        self.cursor += piece.len();
+    }
+
+    pub fn backspace(&mut self) {
+        if let Some(previous) = self.before().chars().next_back() {
+            self.cursor -= previous.len_utf8();
+            self.text.remove(self.cursor);
+        }
+    }
+
+    pub fn delete(&mut self) {
+        if self.cursor < self.text.len() {
+            self.text.remove(self.cursor);
+        }
+    }
+
+    pub fn left(&mut self) {
+        if let Some(previous) = self.before().chars().next_back() {
+            self.cursor -= previous.len_utf8();
+        }
+    }
+
+    pub fn right(&mut self) {
+        if let Some(next) = self.text[self.cursor..].chars().next() {
+            self.cursor += next.len_utf8();
+        }
+    }
+
+    pub fn word_left(&mut self) {
+        let before = self.before().trim_end();
+        self.cursor = before.rfind(char::is_whitespace).map_or(0, |space| space + 1);
+    }
+
+    pub fn word_right(&mut self) {
+        let after = &self.text[self.cursor..];
+        let skipped = after.len() - after.trim_start().len();
+        self.cursor += skipped + after.trim_start().find(char::is_whitespace).unwrap_or(after.trim_start().len());
+    }
+
+    pub fn delete_word(&mut self) {
+        let end = self.cursor;
+        self.word_left();
+        self.text.drain(self.cursor..end);
+    }
+
+    pub fn home(&mut self) {
+        self.cursor = self.before().rfind('\n').map_or(0, |newline| newline + 1);
+    }
+
+    pub fn end(&mut self) {
+        self.cursor += self.text[self.cursor..].find('\n').unwrap_or(self.text.len() - self.cursor);
+    }
+
+    pub fn kill_before(&mut self) {
+        let end = self.cursor;
+        self.home();
+        self.text.drain(self.cursor..end);
+    }
+
+    pub fn kill_after(&mut self) {
+        let start = self.cursor;
+        self.end();
+        self.text.drain(start..self.cursor);
+        self.cursor = start;
+    }
+
+    pub fn up(&mut self) -> bool {
+        let Some(newline) = self.before().rfind('\n') else { return self.recall(true) };
+        let column = self.column();
+        let start = self.text[..newline].rfind('\n').map_or(0, |previous| previous + 1);
+        self.cursor = start + offset_at(&self.text[start..newline], column);
+        true
+    }
+
+    pub fn down(&mut self) -> bool {
+        let Some(newline) = self.text[self.cursor..].find('\n').map(|found| self.cursor + found) else {
+            return self.recall(false);
+        };
+        let column = self.column();
+        let start = newline + 1;
+        let end = self.text[start..].find('\n').map_or(self.text.len(), |found| start + found);
+        self.cursor = start + offset_at(&self.text[start..end], column);
+        true
+    }
+
+    fn recall(&mut self, older: bool) -> bool {
+        let next = match (self.recalled, older) {
+            (None, true) if !self.history.is_empty() => Some(self.history.len() - 1),
+            (Some(index), true) if index > 0 => Some(index - 1),
+            (Some(index), false) if index + 1 < self.history.len() => Some(index + 1),
+            (Some(_), false) => None,
+            _ => return false,
+        };
+        if self.recalled.is_none() {
+            self.draft = self.text.clone();
+        }
+        self.text = next.map_or_else(|| std::mem::take(&mut self.draft), |index| self.history[index].clone());
+        self.cursor = self.text.len();
+        self.recalled = next;
+        true
+    }
+
+    pub fn before(&self) -> &str {
+        &self.text[..self.cursor]
+    }
+
+    fn column(&self) -> usize {
+        let line = self.before().rfind('\n').map_or(self.before(), |newline| &self.before()[newline + 1..]);
+        line.chars().count()
+    }
+
+    pub fn token(&self) -> Option<(usize, &str)> {
+        let before = self.before();
+        let start = before.rfind(char::is_whitespace).map_or(0, |space| space + 1);
+        let token = &before[start..];
+        (token.starts_with('/') && start == 0 || token.starts_with('@')).then_some((start, token))
+    }
+
+    pub fn replace_token(&mut self, start: usize, with: &str) {
+        let end = self.text[self.cursor..].find(char::is_whitespace).map_or(self.text.len(), |found| self.cursor + found);
+        self.text.replace_range(start..end, with);
+        self.cursor = start + with.len();
+    }
+
+    pub fn lines(&self, width: usize, placeholder: Option<&str>, focused: bool) -> Vec<Line> {
+        let cursor = Style::new().inverse();
+        let prompt = Span::plain(PROMPT);
+        if self.text.is_empty() {
+            let hint = placeholder.unwrap_or_default();
+            let mut characters = hint.chars();
+            let mut spans = vec![prompt];
+            match (focused, characters.next()) {
+                (true, Some(first)) => {
+                    spans.push(Span::new(first.to_string(), cursor.dim()));
+                    spans.push(Span::new(characters.as_str(), Style::new().dim()));
+                }
+                (true, None) => spans.push(Span::new(" ", cursor)),
+                (false, _) => spans.push(Span::new(hint, Style::new().dim())),
+            }
+            return vec![Line::new(spans)];
+        }
+        let available = width.saturating_sub(HANG.len()).max(1);
+        let mut lines = Vec::new();
+        let mut current: Vec<Span> = vec![prompt];
+        let mut used = 0;
+        let flush = |current: &mut Vec<Span>, used: &mut usize, lines: &mut Vec<Line>| {
+            lines.push(Line::new(std::mem::replace(current, vec![Span::plain(HANG)])));
+            *used = 0;
+        };
+        for (index, character) in self.text.char_indices().chain(std::iter::once((self.text.len(), ' '))) {
+            let at_cursor = focused && index == self.cursor;
+            if index == self.text.len() && !at_cursor {
+                break;
+            }
+            if character == '\n' {
+                if at_cursor {
+                    current.push(Span::new(" ", cursor));
+                }
+                flush(&mut current, &mut used, &mut lines);
+                continue;
+            }
+            let size = character.width().unwrap_or(0);
+            if used + size > available {
+                flush(&mut current, &mut used, &mut lines);
+            }
+            let style = if at_cursor { cursor } else { Style::new() };
+            match current.last_mut() {
+                Some(last) if last.style == style && !at_cursor => last.text.push(character),
+                _ => current.push(Span::new(character.to_string(), style)),
+            }
+            used += size;
+        }
+        lines.push(Line::new(current));
+        lines
+    }
+}
+
+fn offset_at(line: &str, column: usize) -> usize {
+    line.char_indices().nth(column).map_or(line.len(), |(offset, _)| offset)
+}
+
+pub fn rule(width: usize, role: Option<Role>) -> Line {
+    Line::new(vec![Span::new("─".repeat(width), Style { fg: role, ..Style::new() })])
+}

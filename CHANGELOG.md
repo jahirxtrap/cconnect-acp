@@ -1,0 +1,6 @@
+- Any agent from the Agent Client Protocol registry opens in a terminal that looks like Claude Code, or any ACP command after `--`
+- `search`, `install`, `update`, `remove` and `list` manage the agents, and `/agent` is the same catalog inside a session, with search
+- Replies with Markdown, tables and highlighted code, tool cards with their output, numbered diffs for edits, plans, thoughts and the permission box
+- Session modes on Shift+Tab, the agent's model, thinking level and commands, context usage, and `@` file mentions
+- Messages queue while the agent works, `/resume` reopens a session, `/agent` switches agents, and a full screen layout keeps the prompt at the bottom
+- The binaries for Windows, macOS and Linux are attached below, and `uv tool install cconnect-acp` installs it from PyPI
