@@ -112,6 +112,7 @@ impl Screen {
     pub fn resize(&mut self, width: u16, height: u16) {
         self.width = width as usize;
         self.height = height as usize;
+        self.drawn.clear();
     }
 
     pub fn reset(&mut self, wipe: Wipe) {

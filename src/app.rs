@@ -48,9 +48,6 @@ const EXIT_WINDOW: Duration = Duration::from_secs(2);
 const DRIFT: Duration = Duration::from_millis(50);
 const DRIFT_LINES: usize = 2;
 const DRIFT_LIMIT: usize = 200;
-const LINK_DELAY: Duration = Duration::from_millis(500);
-const FILE_SCHEME: &str = "file://";
-const LINK_SCHEMES: [&str; 3] = ["http://", "https://", FILE_SCHEME];
 const DIVIDER_ROWS: usize = 2;
 const STICKY_LIMIT: usize = 500;
 const POINTER: &str = "❯";
@@ -186,7 +183,6 @@ pub struct App {
     wheel: Wheel,
     clicks: Clicks,
     drift: Option<(bool, Deadline, usize)>,
-    link: Option<(String, Deadline)>,
     notice: Option<(String, Deadline)>,
     frame: usize,
     exit_armed: Option<Instant>,
@@ -264,7 +260,6 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         wheel: Wheel::default(),
         clicks: Clicks::default(),
         drift: None,
-        link: None,
         notice: None,
         frame: 0,
         exit_armed: None,
@@ -343,7 +338,6 @@ impl App {
                 _ = tick.tick(), if self.activity().is_some() => self.frame += 1,
                 _ = sleep_until(self.effort_until.unwrap_or_else(Deadline::now)), if self.effort_until.is_some() => self.effort_until = None,
                 _ = sleep_until(self.drift.map_or_else(Deadline::now, |(_, at, _)| at)), if self.drift.is_some() => self.drift_step(),
-                _ = sleep_until(self.link.as_ref().map_or_else(Deadline::now, |(_, at)| *at)), if self.link.is_some() => self.open_link(),
                 _ = sleep_until(self.notice.as_ref().map_or_else(Deadline::now, |(_, at)| *at)), if self.notice.is_some() => self.notice = None,
             }
             while let Ok(message) = rx.try_recv() {
@@ -433,9 +427,6 @@ impl App {
     fn press(&mut self, column: usize, row: usize) {
         self.selection = None;
         let count = self.clicks.press(column, row);
-        if count > 1 {
-            self.link = None;
-        }
         if row >= self.frame_rows || matches!(self.target(column, row), Some(Target::Pill | Target::Sticky)) {
             return;
         }
@@ -498,24 +489,8 @@ impl App {
             return;
         }
         let at = self.frame_top + row;
-        let Some(line) = self.line_at(at).filter(|line| !line.blank_at(column)) else { return };
-        let link = line.link_at(column);
-        if let Some(origin) = self.origin_at(at) {
-            return self.toggle(origin);
-        }
-        if let Some(target) = link.filter(|target| LINK_SCHEMES.iter().any(|scheme| target.starts_with(scheme))) {
-            self.link = Some((target, Deadline::now() + LINK_DELAY));
-        }
-    }
-
-    fn open_link(&mut self) {
-        let Some((target, _)) = self.link.take() else { return };
-        if let Some(path) = target.strip_prefix(FILE_SCHEME) {
-            if let Some(folder) = file_folder(path) {
-                let _ = open::that_detached(folder);
-            }
-        } else {
-            let _ = open::that_detached(target);
+        if let (Some(origin), Some(_)) = (self.origin_at(at), self.line_at(at).filter(|line| !line.blank_at(column))) {
+            self.toggle(origin);
         }
     }
 
@@ -1601,7 +1576,8 @@ impl App {
             },
             Input::Resize(width, height) => {
                 self.screen.resize(width, height);
-                self.reset(Some(Wipe::Screen));
+                let wipe = (!self.screen.fullscreen).then_some(Wipe::Screen);
+                self.reset(wipe);
             }
             Input::Mouse(mouse) if self.screen.fullscreen => self.on_mouse(mouse),
             _ => {}
@@ -1965,34 +1941,6 @@ impl App {
         frame.extend(bottom);
         self.screen.full(&frame, cursor.map(|(row, column)| (viewport + row, column)))
     }
-}
-
-fn file_folder(encoded: &str) -> Option<PathBuf> {
-    let bytes = encoded.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let escaped = (bytes[index] == b'%').then(|| encoded.get(index + 1..index + 3)).flatten();
-        match escaped.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-            Some(byte) => {
-                decoded.push(byte);
-                index += 3;
-            }
-            None => {
-                decoded.push(bytes[index]);
-                index += 1;
-            }
-        }
-    }
-    let path = String::from_utf8(decoded).ok()?;
-    let rest = path.strip_prefix('/')?;
-    if rest.starts_with(['/', '\\']) || path.chars().any(char::is_control) {
-        return None;
-    }
-    let local = if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') { rest } else { path.as_str() };
-    let path = PathBuf::from(local);
-    let folder = if path.is_dir() { path } else { path.parent()?.to_path_buf() };
-    folder.is_dir().then_some(folder)
 }
 
 fn plural(count: usize, word: &str) -> String {

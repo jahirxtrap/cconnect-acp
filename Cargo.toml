@@ -24,7 +24,6 @@ icu_datetime = "2.4.0"
 icu_locale_core = "2.4.0"
 ignore = "0.4.35"
 jiff = "1.1.1"
-open = "5.4.5"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 self-replace = "1.5.1"

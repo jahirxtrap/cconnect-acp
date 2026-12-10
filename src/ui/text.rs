@@ -102,10 +102,6 @@ impl Line {
         self.cells().get(column).is_none_or(|cell| cell.character == Some(' '))
     }
 
-    pub fn link_at(&self, column: usize) -> Option<String> {
-        self.cells().into_iter().nth(column).and_then(|cell| cell.link)
-    }
-
     pub fn text_between(&self, from: usize, to: usize) -> String {
         self.cells().iter().enumerate().filter(|(column, _)| (from..=to).contains(column)).filter_map(|(_, cell)| cell.character).collect()
     }
