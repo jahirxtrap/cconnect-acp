@@ -1,1 +1,3 @@
-- A click on a file link opens its folder instead of the file, so a link can never run a program
+- Thoughts stay hidden as in Claude Code, so tool calls around them fold into one line; `Ctrl+O` shows the latest and **Verbose output** in `/config` shows them all
+- Resizing the window redraws in place, without a blank frame
+- Links are opened by the terminal, so a click opens them once and on the device in front of you
