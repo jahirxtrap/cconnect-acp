@@ -49,7 +49,8 @@ const DRIFT: Duration = Duration::from_millis(50);
 const DRIFT_LINES: usize = 2;
 const DRIFT_LIMIT: usize = 200;
 const LINK_DELAY: Duration = Duration::from_millis(500);
-const LINK_SCHEMES: [&str; 3] = ["http://", "https://", "file://"];
+const FILE_SCHEME: &str = "file://";
+const LINK_SCHEMES: [&str; 3] = ["http://", "https://", FILE_SCHEME];
 const DIVIDER_ROWS: usize = 2;
 const STICKY_LIMIT: usize = 500;
 const POINTER: &str = "❯";
@@ -502,7 +503,12 @@ impl App {
     }
 
     fn open_link(&mut self) {
-        if let Some((target, _)) = self.link.take() {
+        let Some((target, _)) = self.link.take() else { return };
+        if let Some(path) = target.strip_prefix(FILE_SCHEME) {
+            if let Some(folder) = file_folder(path) {
+                let _ = open::that_detached(folder);
+            }
+        } else {
             let _ = open::that_detached(target);
         }
     }
@@ -1943,6 +1949,34 @@ impl App {
         frame.extend(bottom);
         self.screen.full(&frame, cursor.map(|(row, column)| (viewport + row, column)))
     }
+}
+
+fn file_folder(encoded: &str) -> Option<PathBuf> {
+    let bytes = encoded.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escaped = (bytes[index] == b'%').then(|| encoded.get(index + 1..index + 3)).flatten();
+        match escaped.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    let path = String::from_utf8(decoded).ok()?;
+    let rest = path.strip_prefix('/')?;
+    if rest.starts_with(['/', '\\']) || path.chars().any(char::is_control) {
+        return None;
+    }
+    let local = if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') { rest } else { path.as_str() };
+    let path = PathBuf::from(local);
+    let folder = if path.is_dir() { path } else { path.parent()?.to_path_buf() };
+    folder.is_dir().then_some(folder)
 }
 
 fn plural(count: usize, word: &str) -> String {
