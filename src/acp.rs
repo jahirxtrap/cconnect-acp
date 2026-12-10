@@ -77,10 +77,10 @@ impl Agent {
 
     pub async fn open_session(&self, session_id: SessionId, cwd: &Path) -> Result<Opened> {
         let capabilities = &self.info.agent_capabilities;
-        let state: SessionState = if capabilities.session_capabilities.resume.is_some() {
-            self.rpc.request("session/resume", &ResumeSessionRequest::new(session_id.clone(), cwd)).await?
-        } else if capabilities.load_session {
+        let state: SessionState = if capabilities.load_session {
             self.rpc.request::<_, Option<SessionState>>("session/load", &LoadSessionRequest::new(session_id.clone(), cwd)).await?.unwrap_or_default()
+        } else if capabilities.session_capabilities.resume.is_some() {
+            self.rpc.request("session/resume", &ResumeSessionRequest::new(session_id.clone(), cwd)).await?
         } else {
             return Err(anyhow!("this agent cannot reopen a session"));
         };

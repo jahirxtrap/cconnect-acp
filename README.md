@@ -76,6 +76,7 @@ when an update is waiting for the next start, and `cconnect-acp update` does it 
 | `-r`, `--resume [session]` | Resume that session, or pick one from the agent's list |
 | `-C`, `--cwd <dir>` | Folder the agent works in, the current one by default |
 | `--fullscreen` | Use the whole screen, with the prompt pinned at the bottom |
+| `--classic` | Keep the conversation in the terminal's own scrollback, whatever the config says |
 | `--theme dark\|light` | Colors for a dark or a light terminal |
 
 </details>

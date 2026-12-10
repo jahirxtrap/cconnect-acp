@@ -53,6 +53,8 @@ struct Cli {
     theme: Option<Theme>,
     #[arg(long, help = "Use the whole screen, with the prompt pinned at the bottom")]
     fullscreen: bool,
+    #[arg(long, conflicts_with = "fullscreen", help = "Keep the conversation in the terminal's own scrollback")]
+    classic: bool,
     #[arg(last = true, value_name = "COMMAND", help = "Run any ACP agent command, without the registry")]
     run: Vec<String>,
 }
@@ -125,7 +127,7 @@ fn main() -> ExitCode {
         Some(id) => Open::Resume(id),
         None => Open::New,
     };
-    let fullscreen = cli.fullscreen || config.fullscreen;
+    let fullscreen = cli.fullscreen || (!cli.classic && config.fullscreen);
     let outcome = current_dir()
         .map(|folder| acp::absolute(cli.cwd.unwrap_or(folder)))
         .map_err(Error::from)

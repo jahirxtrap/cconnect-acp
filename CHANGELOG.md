@@ -1,5 +1,2 @@
-- cconnect-acp updates itself in the background when it starts, wherever it was installed from, and the status line says when the new version is waiting for the next start
-- `cconnect-acp update` updates it on demand, and the agent commands moved under `cconnect-acp agent`: `search`, `install`, `update`, `remove` and `list`
-- On its own, `cconnect-acp` opens with no agent and `/agent` installs or opens one without leaving
-- `/agent` is a tabbed manager like Claude Code's `/plugin`: Discover searches the registry and installs several agents at once, Installed groups yours by the updates waiting
-- The header carries the CConnect logo drawn in blocks, and replies, tool results, diffs and permission prompts match Claude Code cell by cell
+- Resuming a session shows its earlier messages again: an agent that can load a session replays its history, and only an agent that cannot falls back to resuming it without one
+- `--classic` keeps the conversation in the terminal's scrollback even when the config asks for full screen, so whoever launches cconnect-acp decides the screen either way
