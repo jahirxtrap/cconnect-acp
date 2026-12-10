@@ -1,3 +1,2 @@
-- Thoughts stay hidden as in Claude Code, so tool calls around them fold into one line; `Ctrl+O` shows the latest and **Verbose output** in `/config` shows them all
-- Resizing the window redraws in place, without a blank frame
-- Links are opened by the terminal, so a click opens them once and on the device in front of you
+- The `/` menu matches commands as Claude Code does, with the same columns and scrolling, and sits above the box in full screen
+- `/config` is Claude Code's settings panel, with Status, Config and Usage tabs, a search and the agent's model, thinking level and mode
