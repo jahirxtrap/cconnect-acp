@@ -1,27 +1,46 @@
 use unicode_width::UnicodeWidthStr;
 
-use super::style::{BRAND, SECONDARY, SUCCESS, WARNING};
+use super::style::{BRAND, Role, SECONDARY, SUCCESS, Style};
 use super::text::{Line, Span, truncate};
 
+#[cfg(target_os = "macos")]
 const GLYPHS: [&str; 6] = ["·", "✢", "✳", "✶", "✻", "✽"];
+#[cfg(not(target_os = "macos"))]
+const GLYPHS: [&str; 6] = ["·", "✢", "*", "✶", "✻", "✽"];
 const RIGHT_MARGIN: usize = 2;
 
-pub const VERBS: [(&str, &str); 12] = [
-    ("Brewing", "Brewed"),
-    ("Churning", "Churned"),
-    ("Cooking", "Cooked"),
-    ("Crafting", "Crafted"),
-    ("Crunching", "Crunched"),
-    ("Forging", "Forged"),
-    ("Mulling", "Mulled"),
-    ("Pondering", "Pondered"),
-    ("Simmering", "Simmered"),
-    ("Tinkering", "Tinkered"),
-    ("Weaving", "Wove"),
-    ("Working", "Worked"),
+pub const VERBS: [&str; 187] = [
+    "Accomplishing", "Actioning", "Actualizing", "Architecting", "Baking", "Beaming", "Beboppin'", "Befuddling",
+    "Billowing", "Blanching", "Bloviating", "Boogieing", "Boondoggling", "Booping", "Bootstrapping", "Brewing",
+    "Bunning", "Burrowing", "Calculating", "Canoodling", "Caramelizing", "Cascading", "Catapulting", "Cerebrating",
+    "Channeling", "Channelling", "Choreographing", "Churning", "Clauding", "Coalescing", "Cogitating",
+    "Combobulating", "Composing", "Computing", "Concocting", "Considering", "Contemplating", "Cooking", "Crafting",
+    "Creating", "Crunching", "Crystallizing", "Cultivating", "Deciphering", "Deliberating", "Determining",
+    "Dilly-dallying", "Discombobulating", "Doing", "Doodling", "Drizzling", "Ebbing", "Effecting", "Elucidating",
+    "Embellishing", "Enchanting", "Envisioning", "Evaporating", "Fermenting", "Fiddle-faddling", "Finagling",
+    "Flambéing", "Flibbertigibbeting", "Flowing", "Flummoxing", "Fluttering", "Forging", "Forming", "Frolicking",
+    "Frosting", "Gallivanting", "Galloping", "Garnishing", "Generating", "Gesticulating", "Germinating",
+    "Gitifying", "Grooving", "Gusting", "Harmonizing", "Hashing", "Hatching", "Herding", "Honking",
+    "Hullaballooing", "Hyperspacing", "Ideating", "Imagining", "Improvising", "Incubating", "Inferring", "Infusing",
+    "Ionizing", "Jitterbugging", "Julienning", "Kneading", "Leavening", "Levitating", "Lollygagging", "Manifesting",
+    "Marinating", "Meandering", "Metamorphosing", "Misting", "Moonwalking", "Moseying", "Mulling", "Mustering",
+    "Musing", "Nebulizing", "Nesting", "Newspapering", "Noodling", "Nucleating", "Orbiting", "Orchestrating",
+    "Osmosing", "Perambulating", "Percolating", "Perusing", "Philosophising", "Photosynthesizing", "Pollinating",
+    "Pondering", "Pontificating", "Pouncing", "Precipitating", "Prestidigitating", "Processing", "Proofing",
+    "Propagating", "Puttering", "Puzzling", "Quantumizing", "Razzle-dazzling", "Razzmatazzing", "Recombobulating",
+    "Reticulating", "Roosting", "Ruminating", "Sautéing", "Scampering", "Schlepping", "Scurrying", "Seasoning",
+    "Shenaniganing", "Shimmying", "Simmering", "Skedaddling", "Sketching", "Slithering", "Smooshing",
+    "Sock-hopping", "Spelunking", "Spinning", "Sprouting", "Stewing", "Sublimating", "Swirling", "Swooping",
+    "Symbioting", "Synthesizing", "Tempering", "Thinking", "Thundering", "Tinkering", "Tomfoolering",
+    "Topsy-turvying", "Transfiguring", "Transmuting", "Twisting", "Undulating", "Unfurling", "Unravelling", "Vibing",
+    "Waddling", "Wandering", "Warping", "Whatchamacalliting", "Whirlpooling", "Whirring", "Whisking", "Wibbling",
+    "Working", "Wrangling", "Zesting", "Zigzagging",
 ];
 
+pub const DONE: [&str; 8] = ["Baked", "Brewed", "Churned", "Cogitated", "Cooked", "Crunched", "Sautéed", "Worked"];
+
 pub struct Mode<'a> {
+    pub id: &'a str,
     pub name: &'a str,
     pub default: bool,
     pub cycles: bool,
@@ -72,14 +91,15 @@ impl Status<'_> {
             first = vec![Span::new(truncate(&left, width), SECONDARY)];
         }
         let mut second = vec![Span::plain("  ")];
-        match &self.mode {
-            Some(mode) if mode.default => second.push(Span::new(format!("⏸ {} on", mode_phrase(mode.name)), SECONDARY)),
+        match self.mode.as_ref().filter(|mode| !mode.default) {
             Some(mode) => {
-                second.push(Span::new(format!("⏵⏵ {} on", mode_phrase(mode.name)), WARNING));
+                let (symbol, role, label) = mode_look(mode);
+                second.push(Span::new(format!("{symbol} {label}"), Style::new().fg(role)));
                 if mode.cycles {
                     second.push(Span::new(" (shift+tab to cycle)", SECONDARY));
                 }
             }
+            None if !self.busy => second.push(Span::new("? for shortcuts", Style::new().dim())),
             None => {}
         }
         if self.busy {
@@ -98,9 +118,19 @@ impl Status<'_> {
     }
 }
 
-fn mode_phrase(name: &str) -> String {
-    let name = name.to_lowercase();
-    if name.contains(' ') { name } else { format!("{name} mode") }
+fn mode_look(mode: &Mode) -> (&'static str, Role, String) {
+    let id: String = mode.id.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase();
+    match id.as_str() {
+        "plan" => ("⏸", Role::PlanMode, "plan mode on".to_owned()),
+        "acceptedits" => ("⏵⏵", Role::AutoAccept, "accept edits on".to_owned()),
+        "bypasspermissions" => ("⏵⏵", Role::Error, "bypass permissions on".to_owned()),
+        "dontask" => ("⏵⏵", Role::Error, "don't ask on".to_owned()),
+        "auto" => ("⏵⏵", Role::Warning, "auto mode on".to_owned()),
+        _ => {
+            let name = mode.name.to_lowercase();
+            ("⏵⏵", Role::Warning, if name.contains(' ') { format!("{name} on") } else { format!("{name} mode on") })
+        }
+    }
 }
 
 pub fn spinner(frame: usize, verb: &str) -> Line {

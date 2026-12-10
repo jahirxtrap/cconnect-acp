@@ -15,7 +15,7 @@ const REGISTRY_URL: &str = "https://cdn.agentclientprotocol.com/registry/v1/late
 const RECORD: &str = "agent.json";
 const REQUIREMENT_END: &[char] = &['=', '<', '>', '!', '~', '[', ';', '@', ' '];
 
-type Variables = Vec<(String, String)>;
+pub type Variables = Vec<(String, String)>;
 type Installed = (Vec<String>, Variables);
 
 #[derive(Deserialize, Clone)]
@@ -69,16 +69,50 @@ pub struct Launch {
     pub version: Option<String>,
     pub command: Vec<String>,
     pub env: Variables,
+    #[serde(skip)]
+    pub passed: bool,
 }
 
 impl Launch {
-    pub fn custom(command: Vec<String>) -> Self {
-        let name = command.first().map(|program| {
-            Path::new(program).file_stem().map_or_else(|| program.clone(), |stem| stem.to_string_lossy().into_owned())
-        });
-        let name = name.unwrap_or_default();
-        Self { id: name.clone(), name, version: None, command, env: Vec::new() }
+    pub fn passed(command: Vec<String>) -> Self {
+        let name = program_name(&command);
+        Self { id: name.clone(), name, version: None, command, env: Vec::new(), passed: true }
     }
+
+    pub fn custom(&self) -> bool {
+        self.version.is_none()
+    }
+}
+
+pub fn program_name(command: &[String]) -> String {
+    let name = command.first().map(|program| {
+        Path::new(program).file_stem().map_or_else(|| program.clone(), |stem| stem.to_string_lossy().into_owned())
+    });
+    name.unwrap_or_default()
+}
+
+pub fn add(name: &str, command: Vec<String>, env: Variables) -> Result<Launch> {
+    let id: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() { character } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if id.is_empty() || command.is_empty() {
+        bail!("an agent needs a name and a command");
+    }
+    let root = agents_dir()?.join(folder(&id)?);
+    if root.join(RECORD).is_file() {
+        bail!("{id} is already installed");
+    }
+    fs::create_dir_all(&root)?;
+    let launch = Launch { id, name: name.trim().to_owned(), version: None, command, env, passed: false };
+    fs::write(root.join(RECORD), serde_json::to_vec_pretty(&launch)?)?;
+    Ok(launch)
 }
 
 pub fn catalog() -> Result<Vec<Entry>> {
@@ -186,7 +220,8 @@ impl Entry {
         for stale in fs::read_dir(&root)?.flatten().filter(|stale| stale.path().is_dir() && stale.path() != target) {
             let _ = fs::remove_dir_all(stale.path());
         }
-        let launch = Launch { id: self.id.clone(), name: self.name.clone(), version: Some(self.version.clone()), command, env };
+        let launch =
+            Launch { id: self.id.clone(), name: self.name.clone(), version: Some(self.version.clone()), command, env, passed: false };
         fs::write(root.join(RECORD), serde_json::to_vec_pretty(&launch)?)?;
         Ok(launch)
     }

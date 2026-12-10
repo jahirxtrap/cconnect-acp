@@ -3,7 +3,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::highlight::highlight;
 use super::style::{Role, Style};
-use super::text::{Line, Span, wrap};
+use super::text::{Line, Span, web_links, wrap};
 
 const QUOTE: &str = "▎ ";
 const RULE_WIDTH: usize = 40;
@@ -54,6 +54,7 @@ impl Block {
 struct State {
     spans: Vec<Span>,
     styles: Vec<Style>,
+    links: Vec<String>,
     lists: Vec<Option<u64>>,
     item: Option<String>,
     items_seen: usize,
@@ -108,8 +109,15 @@ impl State {
             Event::Start(Tag::Strong) => self.push_style(Style::bold),
             Event::Start(Tag::Emphasis) => self.push_style(Style::italic),
             Event::Start(Tag::Strikethrough) => self.push_style(Style::strike),
-            Event::Start(Tag::Link { .. }) => self.push_style(|style| Style { fg: Some(Role::Suggestion), ..style }),
-            Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link) => {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                self.links.push(dest_url.to_string());
+                self.push_style(|style| Style { fg: Some(Role::Link), ..style });
+            }
+            Event::End(TagEnd::Link) => {
+                self.links.pop();
+                self.styles.pop();
+            }
+            Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => {
                 self.styles.pop();
             }
             Event::Start(Tag::BlockQuote(_)) => self.quote += 1,
@@ -164,9 +172,15 @@ impl State {
             }
             Event::Text(text) => match self.code.as_mut() {
                 Some(code) => code.push_str(&text),
+                None if self.links.is_empty() => {
+                    let style = self.style();
+                    for span in web_links(&text, style, Style { fg: Some(Role::Link), ..style }) {
+                        self.push(span);
+                    }
+                }
                 None => self.push(Span::new(text.to_string(), self.style())),
             },
-            Event::Code(text) => self.push(Span::new(text.to_string(), Style { fg: Some(Role::Suggestion), ..self.style() })),
+            Event::Code(text) => self.push(Span::new(text.to_string(), Style { fg: Some(Role::Permission), ..self.style() })),
             Event::SoftBreak => self.push(Span::new(" ", self.style())),
             Event::HardBreak => self.push(Span::new("\n", self.style())),
             Event::Rule => return Some((Block::Code(vec!["─".repeat(RULE_WIDTH)], None), true)),
@@ -176,6 +190,7 @@ impl State {
     }
 
     fn push(&mut self, span: Span) {
+        let span = if span.link.is_none() { span.linked(self.links.last().cloned()) } else { span };
         match self.table.as_mut().and_then(|(rows, _)| rows.last_mut()).and_then(|row| row.last_mut()) {
             Some(cell) => cell.push(span),
             None => self.spans.push(span),

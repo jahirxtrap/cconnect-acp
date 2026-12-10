@@ -1,3 +1,4 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
 
 use super::style::{Role, Style};
@@ -46,6 +47,32 @@ impl Editor {
         let piece = piece.replace("\r\n", "\n").replace('\r', "\n");
         self.text.insert_str(self.cursor, &piece);
         self.cursor += piece.len();
+    }
+
+    pub fn edit(&mut self, key: KeyEvent) -> bool {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Char('a') if control && !alt => self.home(),
+            KeyCode::Char('e') if control && !alt => self.end(),
+            KeyCode::Char('u') if control && !alt => self.kill_before(),
+            KeyCode::Char('k') if control && !alt => self.kill_after(),
+            KeyCode::Char('w') if control && !alt => self.delete_word(),
+            KeyCode::Char('b') if alt && !control => self.word_left(),
+            KeyCode::Char('f') if alt && !control => self.word_right(),
+            KeyCode::Char(character) if !control || alt => self.insert(character.encode_utf8(&mut [0; 4])),
+            KeyCode::Backspace if control || alt => self.delete_word(),
+            KeyCode::Backspace => self.backspace(),
+            KeyCode::Delete => self.delete(),
+            KeyCode::Left if control || alt => self.word_left(),
+            KeyCode::Right if control || alt => self.word_right(),
+            KeyCode::Left => self.left(),
+            KeyCode::Right => self.right(),
+            KeyCode::Home => self.home(),
+            KeyCode::End => self.end(),
+            _ => return false,
+        }
+        true
     }
 
     pub fn backspace(&mut self) {
@@ -169,56 +196,40 @@ impl Editor {
         self.cursor = start + with.len();
     }
 
-    pub fn lines(&self, width: usize, placeholder: Option<&str>, focused: bool) -> Vec<Line> {
-        let cursor = Style::new().inverse();
-        let prompt = Span::plain(PROMPT);
+    pub fn lines(&self, width: usize, placeholder: Option<&str>) -> (Vec<Line>, (usize, usize)) {
+        let margin = HANG.len();
         if self.text.is_empty() {
-            let hint = placeholder.unwrap_or_default();
-            let mut characters = hint.chars();
-            let mut spans = vec![prompt];
-            match (focused, characters.next()) {
-                (true, Some(first)) => {
-                    spans.push(Span::new(first.to_string(), cursor.dim()));
-                    spans.push(Span::new(characters.as_str(), Style::new().dim()));
-                }
-                (true, None) => spans.push(Span::new(" ", cursor)),
-                (false, _) => spans.push(Span::new(hint, Style::new().dim())),
-            }
-            return vec![Line::new(spans)];
+            let hint = Span::new(placeholder.unwrap_or_default(), Style::new().dim());
+            return (vec![Line::new(vec![Span::plain(PROMPT), hint])], (0, margin));
         }
-        let available = width.saturating_sub(HANG.len()).max(1);
+        let available = width.saturating_sub(margin).max(1);
         let mut lines = Vec::new();
-        let mut current: Vec<Span> = vec![prompt];
+        let mut prefix = PROMPT;
+        let mut current = String::new();
         let mut used = 0;
-        let flush = |current: &mut Vec<Span>, used: &mut usize, lines: &mut Vec<Line>| {
-            lines.push(Line::new(std::mem::replace(current, vec![Span::plain(HANG)])));
-            *used = 0;
-        };
+        let mut cursor = (0, margin);
         for (index, character) in self.text.char_indices().chain(std::iter::once((self.text.len(), ' '))) {
-            let at_cursor = focused && index == self.cursor;
-            if index == self.text.len() && !at_cursor {
+            let size = if character == '\n' { 0 } else { character.width().unwrap_or(0) };
+            if used + size > available {
+                lines.push(Line::new(vec![Span::plain(prefix), Span::plain(std::mem::take(&mut current))]));
+                (prefix, used) = (HANG, 0);
+            }
+            if index == self.cursor {
+                cursor = (lines.len(), margin + used);
+            }
+            if index == self.text.len() {
                 break;
             }
             if character == '\n' {
-                if at_cursor {
-                    current.push(Span::new(" ", cursor));
-                }
-                flush(&mut current, &mut used, &mut lines);
+                lines.push(Line::new(vec![Span::plain(prefix), Span::plain(std::mem::take(&mut current))]));
+                (prefix, used) = (HANG, 0);
                 continue;
             }
-            let size = character.width().unwrap_or(0);
-            if used + size > available {
-                flush(&mut current, &mut used, &mut lines);
-            }
-            let style = if at_cursor { cursor } else { Style::new() };
-            match current.last_mut() {
-                Some(last) if last.style == style && !at_cursor => last.text.push(character),
-                _ => current.push(Span::new(character.to_string(), style)),
-            }
+            current.push(character);
             used += size;
         }
-        lines.push(Line::new(current));
-        lines
+        lines.push(Line::new(vec![Span::plain(prefix), Span::plain(current)]));
+        (lines, cursor)
     }
 }
 

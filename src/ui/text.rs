@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::style::{Role, Style};
@@ -6,11 +8,17 @@ use super::style::{Role, Style};
 pub struct Span {
     pub text: String,
     pub style: Style,
+    pub link: Option<String>,
 }
 
 impl Span {
     pub fn new(text: impl Into<String>, style: Style) -> Self {
-        Self { text: text.into(), style }
+        Self { text: text.into(), style, link: None }
+    }
+
+    pub fn linked(mut self, link: Option<String>) -> Self {
+        self.link = link;
+        self
     }
 
     pub fn plain(text: impl Into<String>) -> Self {
@@ -80,12 +88,12 @@ pub fn wrap(content: &[Span], width: usize, first: &[Span], rest: &[Span]) -> Ve
                         if used + size > width && used > indent {
                             fresh(&mut lines, &mut line, &mut used);
                         }
-                        append(&mut line, character.to_string(), span.style);
+                        append(&mut line, character.to_string(), span);
                         used += size;
                     }
                     continue;
                 }
-                append(&mut line, word.to_owned(), span.style);
+                append(&mut line, word.to_owned(), span);
                 used += size;
             }
         }
@@ -94,11 +102,43 @@ pub fn wrap(content: &[Span], width: usize, first: &[Span], rest: &[Span]) -> Ve
     lines
 }
 
-fn append(line: &mut Line, text: String, style: Style) {
+fn append(line: &mut Line, text: String, from: &Span) {
     match line.spans.last_mut() {
-        Some(last) if last.style == style => last.text.push_str(&text),
-        _ => line.spans.push(Span::new(text, style)),
+        Some(last) if last.style == from.style && last.link == from.link => last.text.push_str(&text),
+        _ => line.spans.push(Span::new(text, from.style).linked(from.link.clone())),
     }
+}
+
+pub fn file_url(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let rooted = if text.starts_with('/') { text } else { format!("/{text}") };
+    let encoded: String = rooted
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+    format!("file://{encoded}")
+}
+
+pub fn web_links(text: &str, style: Style, link_style: Style) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(start) = ["https://", "http://"].iter().filter_map(|scheme| rest.find(scheme)).min() {
+        let tail = &rest[start..];
+        let length = tail.find(|character: char| character.is_whitespace() || "<>\"'`".contains(character)).unwrap_or(tail.len());
+        let url = tail[..length].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
+        if start > 0 {
+            spans.push(Span::new(&rest[..start], style));
+        }
+        spans.push(Span::new(url, link_style).linked(Some(url.to_owned())));
+        rest = &rest[start + url.len()..];
+    }
+    if !rest.is_empty() {
+        spans.push(Span::new(rest, style));
+    }
+    spans
 }
 
 fn words(text: &str) -> Vec<&str> {

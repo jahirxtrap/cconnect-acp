@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{MAIN_SEPARATOR, Path};
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use similar::{ChangeTag, TextDiff};
 
 use super::markdown;
 use super::style::{BOLD, ERROR, Role, SECONDARY, Style, WARNING};
-use super::text::{Line, Span, plain, wrap};
+use super::text::{Line, Span, file_url, plain, truncate, wrap};
 use crate::acp::home_relative;
 use crate::chat::{Entry, Item, content_text};
 use crate::terminals::Terminals;
@@ -19,9 +20,11 @@ const HANG: &str = "     ";
 const OUTPUT_LINES: usize = 3;
 const FILE_LINES: usize = 10;
 const DIFF_CONTEXT: usize = 3;
+const DIFF_MARGIN: usize = 7;
 pub const EXPAND: &str = "(ctrl+o to expand)";
 const DESCRIPTION: &str = "description";
 
+#[derive(Clone)]
 pub struct View<'a> {
     pub width: usize,
     pub cwd: &'a Path,
@@ -30,17 +33,22 @@ pub struct View<'a> {
     pub collapsed: bool,
     pub settled: bool,
     pub terminals: Option<&'a Terminals>,
+    pub opened: &'a HashSet<usize>,
+    pub base: usize,
 }
 
 pub struct Block {
     pub lines: Vec<Line>,
     pub count: usize,
     pub stable: bool,
+    pub start: usize,
+    pub folds: bool,
 }
 
 pub fn blocks(entries: &[Entry], view: &View) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut index = 0;
+    let opened = |index: usize| view.opened.contains(&(view.base + index));
     while index < entries.len() {
         let start = index;
         let mut lines = Vec::new();
@@ -48,9 +56,10 @@ pub fn blocks(entries: &[Entry], view: &View) -> Vec<Block> {
             lines.push(Line::blank());
         }
         match &entries[index].item {
-            Item::Tool(call) if !view.expanded && groups(call, view) => {
+            Item::Tool(call) if !view.expanded && !opened(index) && groups(call, view) => {
                 let mut calls = Vec::new();
                 while let Some(Entry { item: Item::Tool(call), .. }) = entries.get(index)
+                    && !opened(index)
                     && groups(call, view)
                 {
                     calls.push(call.as_ref());
@@ -58,13 +67,24 @@ pub fn blocks(entries: &[Entry], view: &View) -> Vec<Block> {
                 }
                 lines.extend(group(&calls, view));
             }
+            _ if opened(index) => {
+                lines.extend(item(&entries[index], &View { expanded: true, ..view.clone() }));
+                index += 1;
+            }
             _ => {
                 lines.extend(item(&entries[index], view));
                 index += 1;
             }
         }
         let settled = entries[start..index].iter().all(|entry| entry.sealed && !running(&entry.item));
-        blocks.push(Block { lines, count: index - start, stable: settled && (index < entries.len() || view.settled) });
+        let folds = matches!(entries[start].item, Item::Tool(_) | Item::Thought(_));
+        blocks.push(Block {
+            lines,
+            count: index - start,
+            stable: settled && (index < entries.len() || view.settled),
+            start: view.base + start,
+            folds,
+        });
     }
     blocks
 }
@@ -75,11 +95,10 @@ fn item(entry: &Entry, view: &View) -> Vec<Line> {
         Item::Notice(text) => wrap(&[Span::new(text, WARNING)], width, &[Span::new("⚠ ", WARNING)], &[Span::plain(INDENT)]),
         Item::User(text) => user(text, width),
         Item::Agent(text) => {
-            markdown::render(text, width, &[Span::new(BULLET, Style::new().fg(Role::Bright))], &[Span::plain(INDENT)])
+            markdown::render(text, width, &[Span::new(BULLET, Style::new().fg(Role::Text))], &[Span::plain(INDENT)])
         }
         Item::Thought(text) => thought(text, view),
         Item::Tool(call) => tool(call, view),
-        Item::Plan(entries) => plan(entries, width),
         Item::Interrupted => {
             vec![Line::new(vec![Span::new(format!("{ELBOW}Interrupted · What should {} do instead?", view.agent), SECONDARY)])]
         }
@@ -92,21 +111,22 @@ fn item(entry: &Entry, view: &View) -> Vec<Line> {
 }
 
 pub fn user(text: &str, width: usize) -> Vec<Line> {
-    let style = Style::new().fg(Role::Bright).bg(Role::UserBackground);
-    let marker = Style::new().fg(Role::Secondary).bg(Role::UserBackground);
+    let style = Style::new().fg(Role::Text).bg(Role::UserMessageBackground);
+    let marker = Style::new().fg(Role::Inactive).bg(Role::UserMessageBackground);
     wrap(&[Span::new(text.trim_end(), style)], width, &[Span::new("❯ ", marker)], &[Span::new(INDENT, style)])
         .into_iter()
-        .map(|line| line.filled(Role::UserBackground))
+        .map(|line| line.filled(Role::UserMessageBackground))
         .collect()
 }
 
 fn thought(text: &str, view: &View) -> Vec<Line> {
     let style = SECONDARY.italic();
     if !view.expanded {
-        return vec![Line::new(vec![Span::new("∴ Thinking…", style), Span::new(format!(" {EXPAND}"), SECONDARY)])];
+        let hint = (!view.collapsed).then(|| Span::new(format!(" {EXPAND}"), SECONDARY));
+        return vec![Line::new([Span::new("∴ Thinking", style)].into_iter().chain(hint).collect())];
     }
-    let mut lines = vec![Line::new(vec![Span::new("∴ Thinking…", style)])];
-    lines.extend(wrap(&[Span::new(plain(text).trim(), style)], view.width, &[Span::plain(INDENT)], &[Span::plain(INDENT)]));
+    let mut lines = vec![Line::new(vec![Span::new("∴ Thinking…", style)]), Line::blank()];
+    lines.extend(wrap(&[Span::new(plain(text).trim(), SECONDARY)], view.width, &[Span::plain(INDENT)], &[Span::plain(INDENT)]));
     lines
 }
 
@@ -119,7 +139,13 @@ fn active(call: &ToolCall) -> bool {
 }
 
 fn groups(call: &ToolCall, view: &View) -> bool {
-    view.collapsed || active(call) || (matches!(call.kind, ToolKind::Read | ToolKind::Search) && diffs(call).next().is_none())
+    diffs(call).next().is_none()
+        && (active(call)
+            || match call.kind {
+                ToolKind::Read | ToolKind::Search => true,
+                ToolKind::Edit | ToolKind::Delete | ToolKind::Move => false,
+                _ => view.collapsed,
+            })
 }
 
 fn diffs(call: &ToolCall) -> impl Iterator<Item = &Diff> {
@@ -127,6 +153,10 @@ fn diffs(call: &ToolCall) -> impl Iterator<Item = &Diff> {
         ToolCallContent::Diff(diff) => Some(diff),
         _ => None,
     })
+}
+
+fn hint(view: &View) -> String {
+    if view.collapsed { String::new() } else { format!(" {EXPAND}") }
 }
 
 fn elbow() -> Vec<Span> {
@@ -152,11 +182,8 @@ fn phrase(kind: &ToolKind) -> (&'static str, &'static str) {
         ToolKind::Read => ("read", "file"),
         ToolKind::Search => ("searched for", "pattern"),
         ToolKind::Execute => ("ran", "shell command"),
-        ToolKind::Edit => ("edited", "file"),
-        ToolKind::Delete => ("deleted", "file"),
-        ToolKind::Move => ("moved", "file"),
         ToolKind::Fetch => ("fetched", "page"),
-        _ => ("used", "tool"),
+        _ => ("called", "tool"),
     }
 }
 
@@ -238,11 +265,13 @@ fn tool(call: &ToolCall, view: &View) -> Vec<Line> {
     let color = match call.status {
         ToolCallStatus::Completed => Role::Success,
         ToolCallStatus::Failed => Role::Error,
-        _ => Role::Secondary,
+        _ => Role::Inactive,
     };
     let mut spans = vec![Span::new(name, BOLD)];
     if !args.is_empty() {
-        spans.push(Span::plain(format!("({args})")));
+        let target = diffs(call).next().map(|diff| diff.path.as_path()).or_else(|| call.locations.first().map(|location| location.path.as_path()));
+        let link = target.filter(|path| relative(path, view.cwd) == args).map(|path| file_url(&view.cwd.join(path)));
+        spans.extend([Span::plain("("), Span::plain(args).linked(link), Span::plain(")")]);
     }
     let mut lines = wrap(&spans, view.width, &[Span::new(BULLET, Style::new().fg(color))], &[Span::plain(INDENT)]);
     let heading_lines = lines.len();
@@ -285,7 +314,7 @@ fn output(text: &str, failed: bool, view: &View) -> Vec<Line> {
         lines.extend(wrap(&[Span::new(*line, style)], view.width, &first, &[Span::plain(HANG)]));
     }
     if shown < all.len() {
-        lines.push(Line::new(vec![Span::plain(HANG), Span::new(format!("… +{} lines {EXPAND}", all.len() - shown), SECONDARY)]));
+        lines.push(Line::new(vec![Span::plain(HANG), Span::new(format!("… +{} lines{}", all.len() - shown, hint(view)), SECONDARY)]));
     }
     lines
 }
@@ -294,10 +323,32 @@ fn count(number: usize, noun: &str) -> [Span; 2] {
     [Span::new(number.to_string(), BOLD), Span::plain(format!(" {noun}{}", if number == 1 { "" } else { "s" }))]
 }
 
-fn numbered(number: usize, marker: &str, role: Option<Role>, text: &str, width: usize) -> Vec<Line> {
-    let prefix = Span::new(format!("{number:>7} {marker}"), Style { fg: role.or(Some(Role::Secondary)), ..Style::new() });
-    let hang = " ".repeat(prefix.width());
-    wrap(&[Span::new(text, SECONDARY)], width, &[prefix], &[Span::plain(hang)])
+#[derive(Clone, Copy)]
+enum Mark {
+    Written,
+    Same,
+    Added,
+    Removed,
+}
+
+fn numbered(number: usize, digits: usize, mark: Mark, text: &str, width: usize) -> Vec<Line> {
+    let (marker, gutter, body) = match mark {
+        Mark::Written => ("", Style::new().fg(Role::DiffContext), Style::new().fg(Role::DiffContext)),
+        Mark::Same => (" ", Style::new().fg(Role::DiffContext), Style::new().fg(Role::DiffContext)),
+        Mark::Added => ("+", Style::new().fg(Role::DiffAddedMarker).bg(Role::DiffAddedLine), Style::new().fg(Role::DiffText).bg(Role::DiffAddedLine)),
+        Mark::Removed => ("-", Style::new().fg(Role::DiffRemovedMarker).bg(Role::DiffRemovedLine), Style::new().fg(Role::DiffText).bg(Role::DiffRemovedLine)),
+    };
+    let prefix = Span::new(format!(" {number:>digits$} {marker}"), gutter);
+    let hang = Span::new(" ".repeat(prefix.width()), body);
+    let end = width.saturating_sub(DIFF_MARGIN);
+    let mut lines = wrap(&[Span::new(text, body)], end, &[Span::plain(HANG), prefix], &[Span::plain(HANG), hang]);
+    if body.bg.is_some() {
+        for line in &mut lines {
+            let used = line.width();
+            line.spans.push(Span::new(" ".repeat(end.saturating_sub(used)), body));
+        }
+    }
+    lines
 }
 
 fn diff_lines(diff: &Diff, view: &View) -> Vec<Line> {
@@ -309,11 +360,12 @@ fn diff_lines(diff: &Diff, view: &View) -> Vec<Line> {
                 .concat(),
         )];
         let shown = if view.expanded { all.len() } else { all.len().min(FILE_LINES) };
+        let digits = shown.to_string().len();
         for (index, line) in all[..shown].iter().enumerate() {
-            lines.extend(numbered(index + 1, "", None, line, view.width));
+            lines.extend(numbered(index + 1, digits, Mark::Written, line, view.width));
         }
         if shown < all.len() {
-            lines.push(Line::new(vec![Span::plain(HANG), Span::new(format!("… +{} lines {EXPAND}", all.len() - shown), SECONDARY)]));
+            lines.push(Line::new(vec![Span::plain(HANG), Span::new(format!("… +{} lines{}", all.len() - shown, hint(view)), SECONDARY)]));
         }
         return lines;
     };
@@ -328,34 +380,71 @@ fn diff_lines(diff: &Diff, view: &View) -> Vec<Line> {
         summary.extend(count(number, "line"));
     }
     let mut lines = vec![Line::new(summary)];
-    for (index, group) in changes.grouped_ops(DIFF_CONTEXT).iter().enumerate() {
+    let groups = changes.grouped_ops(DIFF_CONTEXT);
+    let digits = groups
+        .iter()
+        .flat_map(|group| group.iter().flat_map(|operation| changes.iter_changes(operation)))
+        .filter_map(|change| change.new_index().or(change.old_index()))
+        .max()
+        .map_or(1, |index| (index + 1).to_string().len());
+    for (index, group) in groups.iter().enumerate() {
         if index > 0 {
             lines.push(Line::new(vec![Span::new(format!("{HANG}..."), SECONDARY)]));
         }
         for change in group.iter().flat_map(|operation| changes.iter_changes(operation)) {
-            let (number, marker, role) = match change.tag() {
-                ChangeTag::Delete => (change.old_index(), "-", Some(Role::Error)),
-                ChangeTag::Insert => (change.new_index(), "+", Some(Role::Success)),
-                ChangeTag::Equal => (change.new_index(), " ", None),
+            let (number, mark) = match change.tag() {
+                ChangeTag::Delete => (change.old_index(), Mark::Removed),
+                ChangeTag::Insert => (change.new_index(), Mark::Added),
+                ChangeTag::Equal => (change.new_index(), Mark::Same),
             };
             let text = plain(change.value().trim_end_matches(['\n', '\r']));
-            lines.extend(numbered(number.unwrap_or_default() + 1, marker, role, &text, view.width));
+            lines.extend(numbered(number.unwrap_or_default() + 1, digits, mark, &text, view.width));
         }
     }
     lines
 }
 
-fn plan(entries: &[PlanEntry], width: usize) -> Vec<Line> {
-    let mut lines = vec![Line::new(vec![Span::new(BULLET, Style::new().fg(Role::Success)), Span::new("Update Todos", BOLD)])];
-    for (index, entry) in entries.iter().enumerate() {
-        let (mark, style) = match entry.status {
-            PlanEntryStatus::Completed => ("☒ ", SECONDARY.strike()),
-            PlanEntryStatus::InProgress => ("☐ ", BOLD),
-            _ => ("☐ ", Style::new()),
-        };
-        let lead = if index == 0 { elbow() } else { vec![Span::plain(HANG)] };
-        let first = [lead, vec![Span::new(mark, Style { strike: false, ..style })]].concat();
-        lines.extend(wrap(&[Span::new(plain(&entry.content), style)], width, &first, &[Span::plain(format!("{HANG}  "))]));
+pub fn tasks(entries: &[PlanEntry], width: usize, height: usize) -> Vec<Line> {
+    let room = if height <= 10 { 0 } else { height.saturating_sub(14).clamp(3, 10) };
+    let rank = |entry: &&PlanEntry| match entry.status {
+        PlanEntryStatus::InProgress => 0,
+        PlanEntryStatus::Completed => 2,
+        _ => 1,
+    };
+    let mut ordered: Vec<&PlanEntry> = entries.iter().collect();
+    if entries.len() > room {
+        ordered.sort_by_key(rank);
+    }
+    let (shown, hidden) = ordered.split_at(ordered.len().min(room));
+    let subject = width.saturating_sub(15).max(15);
+    let mut lines: Vec<Line> = shown
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let (icon, color, text) = match entry.status {
+                PlanEntryStatus::Completed => ("✔", Some(Role::Success), SECONDARY.strike()),
+                PlanEntryStatus::InProgress => ("◼", Some(Role::Claude), BOLD),
+                _ => ("◻", None, Style::new()),
+            };
+            let lead = if index == 0 { elbow() } else { vec![Span::plain(HANG)] };
+            let row = [Span::new(format!("{icon} "), Style { fg: color, ..Style::new() }), Span::new(truncate(&plain(&entry.content), subject), text)];
+            Line::new([lead, row.into()].concat())
+        })
+        .collect();
+    let tally = |status: PlanEntryStatus, label: &str| {
+        let number = hidden.iter().filter(|entry| entry.status == status).count();
+        (number > 0).then(|| format!("{number} {label}"))
+    };
+    let rest: Vec<String> = [
+        tally(PlanEntryStatus::InProgress, "in progress"),
+        tally(PlanEntryStatus::Pending, "pending"),
+        tally(PlanEntryStatus::Completed, "completed"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if room > 0 && !rest.is_empty() {
+        lines.push(Line::new(vec![Span::plain(HANG), Span::new(format!(" … +{}", rest.join(", ")), SECONDARY)]));
     }
     lines
 }
@@ -368,7 +457,7 @@ fn group(calls: &[&ToolCall], view: &View) -> Vec<Line> {
             (_, true) => name,
             _ => format!("{name}({args})"),
         };
-        let mut lines = vec![Line::new(vec![Span::plain(INDENT), Span::plain("Working…"), Span::new(format!(" {EXPAND}"), SECONDARY)])];
+        let mut lines = vec![Line::new(vec![Span::plain(INDENT), Span::plain("Working…"), Span::new(hint(view), SECONDARY)])];
         lines.extend(wrap(&[Span::new(activity, SECONDARY)], view.width, &elbow(), &[Span::plain(HANG)]));
         return lines;
     }
@@ -380,7 +469,7 @@ fn group(calls: &[&ToolCall], view: &View) -> Vec<Line> {
             None => tally.push((key, 1)),
         }
     }
-    let mut spans = vec![Span::plain(INDENT)];
+    let mut spans = Vec::new();
     for (index, ((verb, noun), number)) in tally.into_iter().enumerate() {
         let lead = if index == 0 { capitalize(verb) } else { format!(", {verb}") };
         spans.push(Span::new(format!("{lead} "), SECONDARY));
@@ -393,8 +482,8 @@ fn group(calls: &[&ToolCall], view: &View) -> Vec<Line> {
         spans.push(Span::new(" · ", SECONDARY));
         spans.push(Span::new(format!("{failed} failed"), ERROR));
     }
-    spans.push(Span::new(format!(" {EXPAND}"), SECONDARY));
-    wrap(&spans[1..], view.width, &spans[..1], &[Span::plain(INDENT)])
+    spans.push(Span::new(hint(view), SECONDARY));
+    wrap(&spans, view.width, &[Span::plain(INDENT)], &[Span::plain(INDENT)])
 }
 
 fn capitalize(text: &str) -> String {

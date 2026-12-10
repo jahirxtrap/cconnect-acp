@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::acp::{CLIENT_NAME, CLIENT_VERSION};
 use crate::update::{self, Outcome};
 use crate::catalog::{Listing, installed_listings, listings};
-use crate::registry::{self, Entry, Launch};
+use crate::registry::{self, Entry, Launch, Variables};
 use crate::ui::screen::paint;
 use crate::ui::style::{BOLD, ERROR, Role, SECONDARY, Style, Theme};
 use crate::ui::text::{Line, Span, truncate};
@@ -61,7 +61,7 @@ impl Printer {
         let status_width = column(|listing| listing.status().map_or(0, |(status, _)| status.width()));
         let status_room = if status_width > 0 { status_width + GAP } else { 0 };
         for listing in listed {
-            let (status, role) = listing.status().unwrap_or((String::new(), Role::Secondary));
+            let (status, role) = listing.status().unwrap_or((String::new(), Role::Inactive));
             let used = INDENT.len() + id_width + name_width + status_room + GAP * 2;
             let mut spans = vec![
                 Span::plain(format!("{INDENT}{:<id_width$}", listing.id)),
@@ -178,6 +178,20 @@ pub fn remove(printer: &Printer, ids: &[String]) -> ExitCode {
         }
     }
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+pub fn add(printer: &Printer, name: &str, command: Vec<String>, env: Variables) -> ExitCode {
+    match registry::add(name, command, env) {
+        Ok(launch) => {
+            printer.done(format!("Added {}", launch.name));
+            printer.hint("Open it with", format!("{CLIENT_NAME} {}", launch.id));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            printer.failed(format!("{error:#}"));
+            ExitCode::FAILURE
+        }
+    }
 }
 
 pub fn list(printer: &Printer) -> ExitCode {

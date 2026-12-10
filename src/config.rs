@@ -3,12 +3,19 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use serde::Deserialize;
+use agent_client_protocol_schema::v1::{SessionConfigOption, SessionModeState};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::ui::style::Theme;
 
 const FILE: &str = "config.json";
 const LIGHT_BACKGROUNDS: [&str; 2] = ["7", "15"];
+
+pub const AGENT: &str = "agent";
+pub const THEME: &str = "theme";
+pub const FULLSCREEN: &str = "fullscreen";
+pub const AUTO_UPDATES: &str = "auto_updates";
 
 #[derive(Deserialize)]
 pub struct Config {
@@ -18,6 +25,19 @@ pub struct Config {
     pub fullscreen: bool,
     #[serde(default = "enabled")]
     pub auto_updates: bool,
+    #[serde(default)]
+    pub agent: Option<String>,
+}
+
+pub fn save(key: &str, value: impl Serialize) {
+    let (Some(project), Ok(value)) = (project(), serde_json::to_value(value)) else { return };
+    let folder = project.config_dir();
+    let path = folder.join(FILE);
+    let mut saved: Map<String, Value> = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    saved.insert(key.to_owned(), value);
+    if let Ok(bytes) = serde_json::to_vec_pretty(&saved) {
+        let _ = fs::create_dir_all(folder).and_then(|()| fs::write(&path, bytes));
+    }
 }
 
 const fn enabled() -> bool {
@@ -36,12 +56,34 @@ pub fn updates_dir() -> Result<PathBuf> {
     Ok(project().context("no home folder")?.data_local_dir().join("updates"))
 }
 
+#[derive(Serialize, Deserialize, Default)]
+pub struct Defaults {
+    pub modes: Option<SessionModeState>,
+    pub options: Vec<SessionConfigOption>,
+}
+
+fn defaults_file(agent: &str) -> Option<PathBuf> {
+    let name: String = agent.chars().map(|character| if character.is_ascii_alphanumeric() { character } else { '_' }).collect();
+    Some(project()?.data_local_dir().join("defaults").join(format!("{name}.json")))
+}
+
+pub fn load_defaults(agent: &str) -> Defaults {
+    defaults_file(agent).and_then(|path| fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+pub fn save_defaults(agent: &str, defaults: &Defaults) {
+    let (Some(path), Ok(bytes)) = (defaults_file(agent), serde_json::to_vec(defaults)) else { return };
+    if let Some(folder) = path.parent() {
+        let _ = fs::create_dir_all(folder).and_then(|()| fs::write(&path, bytes));
+    }
+}
+
 impl Config {
     pub fn load() -> Self {
         project()
             .and_then(|project| fs::read(project.config_dir().join(FILE)).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or(Self { theme: None, fullscreen: false, auto_updates: true })
+            .unwrap_or(Self { theme: None, fullscreen: false, auto_updates: true, agent: None })
     }
 
     pub fn theme(&self) -> Theme {

@@ -2,7 +2,7 @@ use super::style::{BOLD, Role, SECONDARY, Style};
 use super::text::{Line, Span, truncate};
 use crate::acp::{CLIENT_VERSION, PRODUCT};
 
-const MARK: Style = Style::new().fg(Role::Bright);
+const MARK: Style = Style::new().fg(Role::Text);
 const RING: Style = Style::new().fg(Role::Faint);
 const GAP: &str = "  ";
 const LOGO_WIDTH: usize = 9;

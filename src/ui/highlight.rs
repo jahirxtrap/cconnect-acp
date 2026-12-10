@@ -40,7 +40,7 @@ pub fn highlight(line: &str, language: Option<&str>) -> Vec<Span> {
     while index < characters.len() {
         let (start, character) = characters[index];
         if line[start..].starts_with(comment) {
-            push(&mut spans, &line[start..], Some(Role::Secondary));
+            push(&mut spans, &line[start..], Some(Role::Inactive));
             break;
         }
         if is_quote(character) {
@@ -77,7 +77,7 @@ pub fn highlight(line: &str, language: Option<&str>) -> Vec<Span> {
         }
         let called = characters[end..].iter().find(|(_, next)| *next != ' ').is_some_and(|(_, next)| *next == '(');
         let role = if KEYWORDS.contains(&word) {
-            Some(Role::Suggestion)
+            Some(Role::Keyword)
         } else if TYPES.contains(&word) || word.starts_with(char::is_uppercase) {
             Some(Role::Type)
         } else if called && !word.starts_with(|letter: char| letter.is_ascii_digit()) {

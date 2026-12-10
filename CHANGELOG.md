@@ -1,2 +1,12 @@
-- Resuming a session shows its earlier messages again: an agent that can load a session replays its history, and only an agent that cannot falls back to resuming it without one
-- `--classic` keeps the conversation in the terminal's scrollback even when the config asks for full screen, so whoever launches cconnect-acp decides the screen either way
+- The six Claude Code themes, with their exact colors: `dark` and `light` in full color, their colorblind-friendly versions, and `dark-ansi` and `light-ansi` with only the 16 ANSI colors
+- Frames are drawn at once, so the screen no longer flickers, and resizing redraws it whole; the cursor is the terminal's own
+- Full screen leaves a blank row above the header, shows the thinking level for 10 seconds when it is set or changes, and a click opens or folds a tool result or a thought
+- Edits always show their diff with Claude Code's red and green rows, and only reads and searches fold into one line
+- The spinner uses Claude Code's words and glyphs, the task list sits under it with ✔ ◼ ◻, and the turn ends with the time in your system's format
+- The mode line takes each mode's own symbol and color, and the default mode shows `? for shortcuts`
+- Markdown links, bare web addresses and the file in each tool card are terminal hyperlinks
+- The window title reads `CConnect ACP`, or the session's title, with Claude Code's busy and idle marks
+- `/config`, `/theme` and `/tui` change the theme, the renderer and the updates; `--theme`, `--fullscreen` and `--classic` fix them for the run
+- `cconnect-acp agent add` and **Add custom agent** in `/agent` keep agents of your own, with their environment
+- `cconnect-acp` on its own opens the last agent you used
+- A new session is created with your first message, keeping the model and mode you used last

@@ -37,13 +37,14 @@ are also on the [latest release](https://github.com/jahirxtrap/cconnect-acp/rele
 ## Use
 
 ```bash
-cconnect-acp                     # open it, then /agent to install or open an agent
+cconnect-acp                     # open the last agent, or none, then /agent to install or open one
 cconnect-acp claude-acp          # open an agent directly, installing it the first time
 cconnect-acp -- my-agent --acp   # or run any command that speaks ACP over stdio
+cconnect-acp agent add Mine -- my-agent --acp   # and keep it among your agents
 ```
 
-On its own, `cconnect-acp` opens with no agent and installs nothing by itself: `/agent` installs or
-opens one from there, without leaving.
+On its own, `cconnect-acp` opens the last agent you used, or none, and installs nothing by itself:
+`/agent` installs or opens one from there, without leaving.
 
 Agents come from the official
 [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) and install
@@ -69,7 +70,8 @@ when an update is waiting for the next start, and `cconnect-acp update` does it 
 | `cconnect-acp agent update [agent]` | Update agents, or every installed one |
 | `cconnect-acp agent remove <agent>` | Remove installed agents |
 | `cconnect-acp agent list` | The installed agents and their updates |
-| `cconnect-acp -- <command>` | Run any ACP agent command, without the registry |
+| `cconnect-acp agent add <name> [--env KEY=VALUE] -- <command>` | Keep an agent of your own, run by any command that speaks ACP |
+| `cconnect-acp -- <command>` | Run any ACP agent command once, without keeping it |
 
 | Option | What it does |
 |---|---|
@@ -77,7 +79,10 @@ when an update is waiting for the next start, and `cconnect-acp update` does it 
 | `-C`, `--cwd <dir>` | Folder the agent works in, the current one by default |
 | `--fullscreen` | Use the whole screen, with the prompt pinned at the bottom |
 | `--classic` | Keep the conversation in the terminal's own scrollback, whatever the config says |
-| `--theme dark\|light` | Colors for a dark or a light terminal |
+| `--theme <theme>` | One of Claude Code's themes: `dark`, `light`, `dark-daltonized`, `light-daltonized`, `dark-ansi` or `light-ansi` |
+
+`--fullscreen`, `--classic` and `--theme` fix that setting for the run, so `/tui` and `/theme` leave
+it alone, the way a program that launches cconnect-acp expects.
 
 </details>
 
@@ -91,6 +96,7 @@ when an update is waiting for the next start, and `cconnect-acp update` does it 
 | `Esc` | Stop the turn; queued messages come back to the box |
 | `Shift+Tab` | Next session mode |
 | `Ctrl+O` | Expand or collapse tool output and thoughts |
+| A click, in full screen | Expand or collapse that tool result or thought |
 | `↑` `↓` | Move through the message, then through what you sent |
 | `/` | The agent's commands and these below |
 | `@` | Suggest a file from the folder |
@@ -103,6 +109,9 @@ when an update is waiting for the next start, and `cconnect-acp update` does it 
 | `/resume` | Resume one of the agent's sessions |
 | `/clear` | Start a new session |
 | `/model`, `/effort`, `/mode` | Change the model, the thinking level or the mode, when the agent offers them |
+| `/config` | The settings: theme, renderer and updates |
+| `/theme` | Pick one of Claude Code's themes |
+| `/tui [default\|fullscreen]` | Switch the renderer without leaving |
 | `/exit` | Exit |
 
 </details>
@@ -113,25 +122,34 @@ when an update is waiting for the next start, and `cconnect-acp update` does it 
 
 - **The Claude Code look.** The same layout, glyphs and spacing: the prompt box between rules, `●`
   replies with Markdown, tables and highlighted code, tool cards with their `⎿` results, numbered
-  diffs for every edit, the permission box, the spinner and the line that closes each turn.
-- **Your terminal's colors.** Only the 16 ANSI colors, so it follows your theme. The header carries
-  the CConnect logo.
-- **Everything ACP carries.** Plans as todo lists, thoughts, session modes, the agent's model and
+  diffs for every edit, the permission box, the spinner with Claude Code's own words, the task list
+  under it, the line that closes each turn with the time as your system writes it, and the window
+  title.
+- **Claude Code's themes.** The six of them, with their exact colors: `dark` and `light` in full
+  color, their colorblind-friendly versions, and `dark-ansi` and `light-ansi`, which use only the
+  16 ANSI colors and so follow your terminal's palette. The header carries the CConnect logo.
+- **Links you can click.** Markdown links, bare web addresses and the file in each tool card are
+  terminal hyperlinks, as in Claude Code.
+- **Everything ACP carries.** Plans as task lists, thoughts, session modes, the agent's model and
   thinking level, its slash commands, terminals with their live output, file reads and writes,
   context usage and permission requests.
-- **Fast to open.** The header shows at once. A session comes back with `session/resume` when the
-  agent offers it, otherwise it replays through `session/load` as the agent streams it.
+- **Fast to open.** The header shows at once, and a new session is only created with your first
+  message, keeping the model and mode you used last. A session comes back with its messages through
+  `session/load`, or with `session/resume` when that is all the agent offers.
 - **The whole catalog.** `/agent` opens the same tabbed manager as Claude Code's `/plugin`:
   Discover lists the registry, with `/` to search and space to pick several to install, and
-  Installed groups your agents by the updates waiting, to open, update one or all, or remove. Each
-  agent keeps one process for all its sessions, so switching back is immediate. A command run after
-  `--` stays the only agent, the way CConnect runs it.
+  Installed groups your agents by the updates waiting, to open, update one or all, or remove, plus
+  **Add custom agent** to keep any command that speaks ACP. Each agent keeps one process for all its
+  sessions, so switching back is immediate, and the last one you opened opens again next time. A
+  command run after `--` stays the only agent, the way a program that launches cconnect-acp needs.
 - **Queue.** Write while the agent works: messages wait above the box and go together when the turn
   ends, `↑` brings them back to edit and `Esc` stops the turn.
 - **Files.** `@` suggests files from the folder, skipping what `.gitignore` leaves out, and sends
   them to the agent as resource links.
 - **Two layouts.** Classic, where the conversation stays in the terminal's scrollback like Claude
-  Code, or full screen, with the box pinned at the bottom and the conversation scrolling above it.
+  Code, or full screen, with the box pinned at the bottom, the conversation scrolling above it and a
+  click to open a collapsed result. Every frame is drawn at once, so nothing flickers, and `/tui`
+  switches between them.
 - **Light.** One native binary of a few megabytes that holds a session in about 12 MB of memory.
 
 <p align="center">
@@ -144,9 +162,10 @@ Settings live in `config.json`, which the options above override for one run:
 
 | Key | Default | What it does |
 |---|---|---|
-| `theme` | from `COLORFGBG`, else `dark` | `dark` or `light` |
-| `fullscreen` | `false` | Start in full screen |
+| `theme` | from `COLORFGBG`, else `dark` | One of the six themes; `/theme` writes it |
+| `fullscreen` | `false` | Start in full screen; `/tui` writes it |
 | `auto_updates` | `true` | Update cconnect-acp in the background when it starts |
+| `agent` | none | The agent to open when none is named; set by opening one |
 
 It is in `%APPDATA%\CConnect\cconnect-acp\config` on Windows,
 `~/Library/Application Support/dev.CConnect.cconnect-acp` on macOS and `~/.config/cconnect-acp` on

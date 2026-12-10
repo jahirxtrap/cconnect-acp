@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use agent_client_protocol_schema::v1::{ContentBlock, PlanEntry, SessionUpdate, ToolCall, ToolCallUpdate};
+use agent_client_protocol_schema::v1::{ContentBlock, PlanEntry, PlanEntryStatus, SessionUpdate, ToolCall, ToolCallUpdate};
 
 pub enum Item {
     Notice(String),
@@ -9,7 +9,6 @@ pub enum Item {
     Agent(String),
     Thought(String),
     Tool(Box<ToolCall>),
-    Plan(Vec<PlanEntry>),
     Interrupted,
     Info(String),
     Failure(String),
@@ -24,18 +23,31 @@ pub struct Entry {
 #[derive(Default)]
 pub struct Chat {
     pub entries: Vec<Entry>,
+    pub plan: Vec<PlanEntry>,
     tools: HashMap<String, usize>,
 }
 
 impl Chat {
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.plan.clear();
         self.tools.clear();
     }
 
     pub fn push(&mut self, item: Item) {
         self.seal();
         self.entries.push(Entry { item, sealed: true });
+    }
+
+    fn notice(&mut self, title: String) {
+        let user = |entry: &Entry| matches!(entry.item, Item::User(_));
+        match self.entries.iter().position(user) {
+            Some(first) if self.entries[first..].iter().all(user) => {
+                self.entries.insert(first, Entry { item: Item::Notice(title), sealed: true });
+                self.tools.values_mut().filter(|index| **index >= first).for_each(|index| *index += 1);
+            }
+            _ => self.push(Item::Notice(title)),
+        }
     }
 
     pub fn seal(&mut self) {
@@ -71,12 +83,10 @@ impl Chat {
             SessionUpdate::ToolCall(call) => self.tool(call),
             SessionUpdate::ToolCallUpdate(update) => self.update_tool(update),
             SessionUpdate::Plan(plan) => {
-                match self.entries.last_mut() {
-                    Some(Entry { item: Item::Plan(entries), .. }) => *entries = plan.entries,
-                    _ => self.push(Item::Plan(plan.entries)),
-                }
+                let finished = plan.entries.iter().all(|entry| entry.status == PlanEntryStatus::Completed);
+                self.plan = if finished { Vec::new() } else { plan.entries };
             }
-            SessionUpdate::Notice(notice) => self.push(Item::Notice(notice.title)),
+            SessionUpdate::Notice(notice) => self.notice(notice.title),
             _ => return false,
         }
         true

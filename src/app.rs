@@ -1,24 +1,32 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{
     AvailableCommand, PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest, SelectedPermissionOutcome,
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
     SessionConfigSelectOptions, SessionConfigValueId, SessionId, SessionInfo, SessionModeId, SessionModeState, SessionUpdate, StopReason,
 };
 use anyhow::Result;
-use crossterm::event::{Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+use crossterm::event::{Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use futures_util::StreamExt;
+use icu_datetime::NoCalendarFormatter;
+use icu_datetime::fieldsets::T;
+use icu_datetime::input::Time;
+use icu_locale_core::Locale;
 use jiff::ZonedDateTime;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
-use tokio::time::interval;
+use tokio::time::{Instant as Deadline, interval, sleep_until};
 
 use crate::acp::{Agent, Event, Opened, home_relative, session_title};
 use crate::chat::{Chat, Item};
-use crate::catalog::{self, DISCOVER, INSTALLED, Listing, listings};
+use crate::catalog::{self, ADD, DISCOVER, INSTALLED, Listing, listings};
+use crate::config;
+use crate::custom;
 use crate::ui::panel::{Outcome, Panel};
 use crate::files;
 use crate::registry::{self, Entry, Launch};
@@ -26,8 +34,8 @@ use crate::update;
 use crate::ui::dialog::{Choice, Dialog};
 use crate::ui::editor::{Editor, rule};
 use crate::ui::menu::{Menu, Suggestion};
-use crate::ui::screen::Screen;
-use crate::ui::status::{Mode, Status, VERBS, spinner};
+use crate::ui::screen::{Cursor, Screen, Wipe};
+use crate::ui::status::{DONE, Mode, Status, VERBS, spinner};
 use crate::ui::style::{Role, SECONDARY, Theme};
 use crate::ui::text::{Line, Span, wrap};
 use crate::ui::transcript::{self, View};
@@ -36,18 +44,31 @@ use crate::ui::welcome;
 const TICK: Duration = Duration::from_millis(120);
 const EXIT_WINDOW: Duration = Duration::from_secs(2);
 const WHEEL: usize = 3;
+const DEFAULT_MODE: &str = "default";
+const EFFORT_NOTICE: Duration = Duration::from_secs(10);
+const NARROW_SPACE: char = '\u{202f}';
+const NAME: &str = "CConnect ACP";
+const TITLE_IDLE: &str = "✳";
+const TITLE_GLYPHS: [&str; 2] = ["◐", "◑"];
+const TITLE_STEP: usize = 960;
 const PLACEHOLDER: &str = "Try \"how does <filepath> work?\"";
 const AGENT_PLACEHOLDER: &str = "Type /agent to install or open an agent";
 const NO_AGENT: &str = "No agent open · /agent installs or opens one";
-const COMMANDS: [(&str, &str); 7] = [
+const COMMANDS: [(&str, &str); 10] = [
     ("/agent", "Open, install, update or remove agents"),
     ("/clear", "Start a new session"),
+    ("/config", "Open config panel"),
     ("/effort", "Change the thinking level"),
     ("/exit", "Exit"),
     ("/mode", "Change the session mode"),
     ("/model", "Change the model"),
     ("/resume", "Resume a previous session"),
+    ("/theme", "Change the theme"),
+    ("/tui", "Set the terminal UI renderer (default | fullscreen)"),
 ];
+const TUI: &str = "/tui";
+const RENDERERS: [&str; 2] = ["default", "fullscreen"];
+const AUTO_UPDATES_LABEL: &str = "Auto-updates";
 
 const UPDATING: &str = "Updating agents";
 const LOADING_AGENTS: &str = "Loading agents";
@@ -78,7 +99,17 @@ enum Pending {
     Session(Vec<SessionId>),
     Mode(Vec<SessionModeId>),
     Option(SessionConfigId, Vec<SessionConfigValueId>),
+    Theme,
+    Config,
 }
+
+#[derive(Clone, Copy)]
+pub struct Fixed {
+    pub theme: bool,
+    pub screen: bool,
+}
+
+type Origin = Option<(usize, usize)>;
 
 struct Turn {
     started: Instant,
@@ -109,6 +140,7 @@ pub struct App {
     registry: Vec<Entry>,
     listed: Vec<Listing>,
     panel: Option<Panel>,
+    form: Option<custom::Form>,
     catalog_tab: usize,
     early: Vec<(SessionId, SessionUpdate)>,
     modes: Option<SessionModeState>,
@@ -123,11 +155,22 @@ pub struct App {
     header_done: bool,
     stable_until: usize,
     stable_lines: Vec<Line>,
+    stable_origins: Vec<Origin>,
+    frame_origins: Vec<Origin>,
+    frame_top: usize,
+    anchor: Option<usize>,
+    opened: HashSet<usize>,
     quit: bool,
     updated: Option<String>,
+    effort_seen: Option<String>,
+    effort_until: Option<Deadline>,
+    title: Option<String>,
+    fresh: bool,
+    fixed: Fixed,
+    auto_updates: bool,
 }
 
-pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme, fullscreen: bool, auto_updates: bool) -> Result<()> {
+pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme, fullscreen: bool, auto_updates: bool, fixed: Fixed) -> Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
     let screen = Screen::enter(theme, fullscreen)?;
     let mut app = App {
@@ -154,6 +197,7 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         registry: Vec::new(),
         listed: Vec::new(),
         panel: None,
+        form: None,
         catalog_tab: if registry::installed_all().is_empty() { DISCOVER } else { INSTALLED },
         early: Vec::new(),
         modes: None,
@@ -166,8 +210,19 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         frame: 0,
         exit_armed: None,
         header_done: false,
+        effort_seen: None,
+        effort_until: None,
+        title: None,
+        fresh: false,
+        fixed,
+        auto_updates,
         stable_until: 0,
         stable_lines: Vec::new(),
+        stable_origins: Vec::new(),
+        frame_origins: Vec::new(),
+        frame_top: 0,
+        anchor: None,
+        opened: HashSet::new(),
         quit: false,
         updated: None,
     };
@@ -215,6 +270,7 @@ impl App {
                 },
                 Some(message) = rx.recv() => self.on_message(message),
                 _ = tick.tick(), if self.activity().is_some() => self.frame += 1,
+                _ = sleep_until(self.effort_until.unwrap_or_else(Deadline::now)), if self.effort_until.is_some() => self.effort_until = None,
             }
             while let Ok(message) = rx.try_recv() {
                 self.on_message(message);
@@ -228,7 +284,7 @@ impl App {
 
     fn agent_name(&self) -> String {
         let info = self.agent.as_ref().and_then(|agent| agent.info.agent_info.as_ref());
-        let registry = self.launch.as_ref().filter(|launch| launch.version.is_some()).map(|launch| launch.name.clone());
+        let registry = self.launch.as_ref().filter(|launch| !launch.passed).map(|launch| launch.name.clone());
         info.and_then(|info| info.title.clone())
             .or(registry)
             .or_else(|| info.map(|info| info.name.clone()))
@@ -245,12 +301,29 @@ impl App {
             collapsed: self.screen.fullscreen,
             settled: self.turn.is_none() && !self.opening,
             terminals: self.agent.as_ref().map(|agent| agent.terminals.as_ref()),
+            opened: &self.opened,
+            base: self.stable_until,
         }
+    }
+
+    fn click(&mut self, row: usize) {
+        let Some(Some((start, count))) = self.frame_origins.get(row).copied() else { return };
+        let indexes = start..start + count;
+        if self.opened.contains(&start) {
+            indexes.for_each(|index| {
+                self.opened.remove(&index);
+            });
+        } else {
+            self.opened.extend(indexes);
+        }
+        let top = self.frame_top;
+        self.reset(Some(Wipe::Screen));
+        self.anchor = Some(top);
     }
 
     fn activity(&self) -> Option<String> {
         if let Some(turn) = &self.turn {
-            return Some(VERBS[turn.verb].0.to_owned());
+            return Some(VERBS[turn.verb].to_owned());
         }
         if let Some(work) = &self.installing {
             return Some(work.clone());
@@ -261,26 +334,30 @@ impl App {
         self.opening.then(|| if self.replaying { "Loading session" } else { "Opening session" }.to_owned())
     }
 
-    fn reset(&mut self, clear: bool) {
+    fn reset(&mut self, wipe: Option<Wipe>) {
         self.stable_until = 0;
         self.stable_lines.clear();
+        self.stable_origins.clear();
         self.scroll = 0;
         self.header_done = false;
-        if clear {
-            let _ = self.screen.reset();
+        if let Some(wipe) = wipe {
+            self.screen.reset(wipe);
         }
     }
 
     fn fresh_chat(&mut self) {
         self.chat.clear();
+        self.opened.clear();
+        self.title = None;
+        self.fresh = false;
         self.session = None;
         self.modes = None;
         self.options.clear();
         self.commands.clear();
         self.context = None;
         self.early.clear();
-        let printed = self.header_done;
-        self.reset(printed);
+        let wipe = self.header_done.then_some(Wipe::History);
+        self.reset(wipe);
     }
 
     fn send_task<F>(&self, task: F)
@@ -324,6 +401,7 @@ impl App {
         self.listed = listings(&self.registry, registry::installed_all());
         let current = self.launch.as_ref().map(|launch| launch.id.as_str());
         self.menu = None;
+        self.form = None;
         self.panel = Some(catalog::panel(&self.listed, current, self.catalog_tab));
     }
 
@@ -335,13 +413,32 @@ impl App {
         self.launch.as_ref().is_some_and(|launch| launch.id == id)
     }
 
+    fn form_key(&mut self, key: KeyEvent) {
+        let Some(form) = self.form.as_mut() else { return };
+        match form.key(key) {
+            custom::Outcome::Stay => {}
+            custom::Outcome::Back => self.form = None,
+            custom::Outcome::Added(launch) => {
+                self.form = None;
+                self.chat.push(Item::Info(format!("Added {}", launch.name)));
+                self.catalog_tab = INSTALLED;
+                self.show_catalog();
+            }
+        }
+    }
+
     fn panel_key(&mut self, key: KeyEvent) {
+        if self.form.is_some() {
+            self.form_key(key);
+            return;
+        }
         let Some(panel) = self.panel.as_mut() else { return };
         let outcome = panel.key(key);
         self.catalog_tab = panel.tab;
         match outcome {
             Outcome::Stay => {}
             Outcome::Close => self.panel = None,
+            Outcome::Enter(id) if id == ADD => self.form = Some(custom::Form::new()),
             Outcome::Enter(id) => self.catalog_enter(&id),
             Outcome::Letter(letter, id) if self.catalog_tab == INSTALLED => self.catalog_letter(letter, &id),
             Outcome::Letter(..) => {}
@@ -408,6 +505,9 @@ impl App {
     fn start(&mut self, launch: Launch) {
         self.fresh_chat();
         self.agent = None;
+        if !launch.passed {
+            config::save(config::AGENT, &launch.id);
+        }
         self.launch = Some(launch.clone());
         if let Some(agent) = self.agents.get(&launch.id).cloned() {
             self.attach(agent);
@@ -443,17 +543,35 @@ impl App {
     fn open_session(&mut self, resume: Option<SessionId>) {
         let Some(agent) = self.agent.clone() else { return };
         self.fresh_chat();
+        let Some(id) = resume else {
+            let defaults = config::load_defaults(&self.defaults_key());
+            self.modes = defaults.modes;
+            self.options = defaults.options;
+            self.fresh = true;
+            return;
+        };
         self.opening = true;
-        self.replaying = resume.is_some();
-        self.session = resume.clone();
+        self.replaying = true;
+        self.session = Some(id.clone());
         let cwd = self.cwd.clone();
-        self.send_task(async move {
-            let opened = match resume {
-                Some(id) => agent.open_session(id, &cwd).await,
-                None => agent.new_session(&cwd).await,
-            };
-            Msg::Opened(opened.map_err(described))
-        });
+        self.send_task(async move { Msg::Opened(agent.open_session(id, &cwd).await.map_err(described)) });
+    }
+
+    fn create_session(&mut self) {
+        let Some(agent) = self.agent.clone() else { return };
+        self.opening = true;
+        let cwd = self.cwd.clone();
+        self.send_task(async move { Msg::Opened(agent.new_session(&cwd).await.map_err(described)) });
+    }
+
+    fn defaults_key(&self) -> String {
+        let info = self.agent.as_ref().and_then(|agent| agent.info.agent_info.as_ref());
+        info.map(|info| info.name.clone()).or_else(|| self.launch.as_ref().map(|launch| launch.id.clone())).unwrap_or_default()
+    }
+
+    fn save_defaults(&self) {
+        let defaults = config::Defaults { modes: self.modes.clone(), options: self.options.clone() };
+        config::save_defaults(&self.defaults_key(), &defaults);
     }
 
     fn list_sessions(&mut self) {
@@ -494,6 +612,7 @@ impl App {
                 self.chat.seal();
                 match result {
                     Ok(opened) => {
+                        let wanted = std::mem::take(&mut self.fresh).then(|| (self.modes.take(), std::mem::take(&mut self.options)));
                         self.session = Some(opened.session_id.clone());
                         self.modes = opened.modes;
                         self.options = opened.options;
@@ -502,6 +621,10 @@ impl App {
                                 self.apply(update);
                             }
                         }
+                        if let Some((modes, options)) = wanted {
+                            self.carry(modes, options);
+                        }
+                        self.save_defaults();
                         self.flush_queue();
                     }
                     Err(error) => {
@@ -526,7 +649,7 @@ impl App {
                 }
             }
             Msg::Sessions(Err(error)) | Msg::Options(Err(error)) | Msg::ModeSet(Err(error)) => self.chat.push(Item::Failure(error)),
-            Msg::ModeSet(Ok(())) => {}
+            Msg::ModeSet(Ok(())) => self.save_defaults(),
             Msg::Catalog(result) => {
                 self.installing = None;
                 match result {
@@ -553,7 +676,10 @@ impl App {
                 }
                 self.show_catalog();
             }
-            Msg::Options(Ok(options)) => self.options = options,
+            Msg::Options(Ok(options)) => {
+                self.options = options;
+                self.save_defaults();
+            }
             Msg::Files(files) => self.files = files,
             Msg::SelfUpdated(version) => self.updated = version.or(self.updated.take()),
         }
@@ -617,6 +743,11 @@ impl App {
                 }
             }
             SessionUpdate::ConfigOptionUpdate(update) => self.options = update.config_options,
+            SessionUpdate::SessionInfoUpdate(update) => match update.title {
+                MaybeUndefined::Value(title) => self.title = Some(title),
+                MaybeUndefined::Null => self.title = None,
+                MaybeUndefined::Undefined => {}
+            },
             SessionUpdate::UsageUpdate(usage) if usage.size > 0 => {
                 self.context = Some(100u64.saturating_sub(usage.used.saturating_mul(100) / usage.size));
             }
@@ -677,7 +808,69 @@ impl App {
                     self.set_option(option, value);
                 }
             }
+            Pending::Theme => {
+                if let Some(theme) = Theme::ALL.get(index).copied() {
+                    self.screen.theme = theme;
+                    config::save(config::THEME, theme);
+                    self.reset(Some(Wipe::Screen));
+                }
+            }
+            Pending::Config => match index {
+                0 => self.pick_theme(),
+                1 => {
+                    let next = RENDERERS[usize::from(!self.screen.fullscreen)];
+                    self.set_renderer(next);
+                    self.show_config();
+                }
+                _ => {
+                    self.auto_updates = !self.auto_updates;
+                    config::save(config::AUTO_UPDATES, self.auto_updates);
+                    self.show_config();
+                }
+            },
         }
+    }
+
+    fn renderer(&self) -> &'static str {
+        RENDERERS[usize::from(self.screen.fullscreen)]
+    }
+
+    fn pick_theme(&mut self) {
+        if self.fixed.theme {
+            self.chat.push(Item::Info("Cannot change the theme in this session".to_owned()));
+            return;
+        }
+        let choices = Theme::ALL.iter().map(|theme| Choice::new(theme.label().to_owned(), None)).collect();
+        let current = Theme::ALL.iter().position(|theme| *theme == self.screen.theme);
+        self.show(Dialog::pick("Theme", choices, current), Pending::Theme);
+    }
+
+    fn show_config(&mut self) {
+        let switch = |on: bool| if on { "on" } else { "off" }.to_owned();
+        let choices = vec![
+            Choice::new("Theme".to_owned(), Some(self.screen.theme.label().to_owned())),
+            Choice::new("Terminal UI renderer".to_owned(), Some(self.renderer().to_owned())),
+            Choice::new(AUTO_UPDATES_LABEL.to_owned(), Some(switch(self.auto_updates))),
+        ];
+        self.show(Dialog::new("Settings".to_owned(), choices, "enter to change · esc to close"), Pending::Config);
+    }
+
+    fn set_renderer(&mut self, wanted: &str) {
+        let message = match wanted {
+            "" => format!("Current renderer: {}. Usage: /tui <{}>", self.renderer(), RENDERERS.join("|")),
+            wanted if !RENDERERS.contains(&wanted) => format!("Unknown renderer \"{wanted}\". Usage: /tui <{}>", RENDERERS.join("|")),
+            wanted if wanted == self.renderer() => format!("Already using the {wanted} renderer."),
+            _ if self.fixed.screen => "Cannot switch renderers in this session".to_owned(),
+            wanted => {
+                let fullscreen = wanted == RENDERERS[1];
+                if self.screen.switch(fullscreen).is_ok() {
+                    config::save(config::FULLSCREEN, fullscreen);
+                    self.reset(Some(Wipe::History));
+                }
+                return;
+            }
+        };
+        self.chat.push(Item::Info(message));
     }
 
     fn dismiss(&mut self) {
@@ -697,9 +890,14 @@ impl App {
         if trimmed.is_empty() {
             return;
         }
-        if let Some((name, _)) = self.local_commands().into_iter().find(|(name, _)| *name == trimmed) {
-            self.chat.push(Item::User(name.to_owned()));
-            self.run_command(name);
+        let (word, argument) = trimmed.split_once(char::is_whitespace).map_or((trimmed, ""), |(word, rest)| (word, rest.trim()));
+        let local = self.local_commands().into_iter().find(|(name, _)| *name == word && (argument.is_empty() || *name == TUI));
+        if let Some((name, _)) = local {
+            self.chat.push(Item::User(trimmed.to_owned()));
+            match name {
+                TUI => self.set_renderer(&argument.to_lowercase()),
+                name => self.run_command(name),
+            }
             return;
         }
         if self.launch.is_none() && self.installing.is_none() {
@@ -709,6 +907,9 @@ impl App {
         }
         if self.turn.is_some() || self.session.is_none() || self.opening {
             self.queue.push_back(text);
+            if self.fresh && !self.opening {
+                self.create_session();
+            }
             return;
         }
         self.send(text);
@@ -743,9 +944,7 @@ impl App {
         self.chat.seal();
         match result {
             Ok(StopReason::EndTurn) => {
-                let at = ZonedDateTime::now().strftime("%I:%M %p").to_string();
-                let at = at.strip_prefix('0').unwrap_or(&at).to_owned();
-                self.chat.push(Item::Done { verb: VERBS[turn.verb].1, elapsed: turn.started.elapsed(), at });
+                self.chat.push(Item::Done { verb: DONE[random(DONE.len())], elapsed: turn.started.elapsed(), at: clock() });
             }
             Ok(StopReason::Cancelled) => self.chat.push(Item::Interrupted),
             Ok(StopReason::MaxTokens) => self.chat.push(Item::Failure("The response reached the token limit".to_owned())),
@@ -818,17 +1017,39 @@ impl App {
     }
 
     fn set_mode(&mut self, id: SessionModeId) {
-        let (Some(agent), Some(session), Some(modes)) = (self.agent.clone(), self.session.clone(), self.modes.as_mut()) else { return };
+        let Some(modes) = self.modes.as_mut() else { return };
         modes.current_mode_id = id.clone();
+        let (Some(agent), Some(session)) = (self.agent.clone(), self.session.clone()) else { return };
         self.send_task(async move { Msg::ModeSet(agent.set_mode(session, id.0.to_string()).await.map_err(described)) });
     }
 
     fn set_option(&mut self, option: SessionConfigId, value: SessionConfigValueId) {
+        let Some(found) = self.options.iter_mut().find(|known| known.id == option) else { return };
+        if let SessionConfigKind::Select(select) = &mut found.kind {
+            select.current_value = value.clone();
+        }
         let (Some(agent), Some(session)) = (self.agent.clone(), self.session.clone()) else { return };
         self.send_task(async move {
             let result = agent.set_option(session, option.0.to_string(), value.0.to_string()).await;
             Msg::Options(result.map_err(described))
         });
+    }
+
+    fn carry(&mut self, modes: Option<SessionModeState>, options: Vec<SessionConfigOption>) {
+        if let Some(wanted) = modes.map(|modes| modes.current_mode_id)
+            && self.modes.as_ref().is_some_and(|current| current.current_mode_id != wanted && current.available_modes.iter().any(|mode| mode.id == wanted))
+        {
+            self.set_mode(wanted);
+        }
+        for option in options {
+            let SessionConfigKind::Select(wanted) = option.kind else { continue };
+            let Some(current) = self.options.iter().find(|known| known.id == option.id) else { continue };
+            let offered = choices(current).iter().any(|choice| choice.value == wanted.current_value);
+            let differs = matches!(&current.kind, SessionConfigKind::Select(select) if select.current_value != wanted.current_value);
+            if offered && differs {
+                self.set_option(option.id, wanted.current_value);
+            }
+        }
     }
 
     fn cycle_mode(&mut self) {
@@ -853,10 +1074,16 @@ impl App {
     fn mode(&self) -> Option<Mode<'_>> {
         if let Some(modes) = &self.modes {
             let index = modes.available_modes.iter().position(|mode| mode.id == modes.current_mode_id)?;
-            return Some(Mode { name: &modes.available_modes[index].name, default: index == 0, cycles: modes.available_modes.len() > 1 });
+            let mode = &modes.available_modes[index];
+            return Some(Mode {
+                id: &mode.id.0,
+                name: &mode.name,
+                default: index == 0 || &*mode.id.0 == DEFAULT_MODE,
+                cycles: modes.available_modes.len() > 1,
+            });
         }
         let (index, choice, count) = current(self.option(&SessionConfigOptionCategory::Mode)?)?;
-        Some(Mode { name: &choice.name, default: index == 0, cycles: count > 1 })
+        Some(Mode { id: &choice.value.0, name: &choice.name, default: index == 0 || &*choice.value.0 == DEFAULT_MODE, cycles: count > 1 })
     }
 
     fn local_commands(&self) -> Vec<(&'static str, &'static str)> {
@@ -867,7 +1094,7 @@ impl App {
                 "/effort" => self.option(&SessionConfigOptionCategory::ThoughtLevel).is_some(),
                 "/mode" => self.modes.is_some() || self.option(&SessionConfigOptionCategory::Mode).is_some(),
                 "/resume" => self.agent.as_ref().is_some_and(|agent| agent.can_list()),
-                "/agent" => !self.launch.as_ref().is_some_and(|launch| launch.version.is_none()),
+                "/agent" => !self.launch.as_ref().is_some_and(|launch| launch.passed),
                 "/clear" => self.agent.is_some(),
                 _ => true,
             })
@@ -883,6 +1110,9 @@ impl App {
             "/model" => self.pick_option(SessionConfigOptionCategory::Model, "Change the model"),
             "/effort" => self.pick_option(SessionConfigOptionCategory::ThoughtLevel, "Change the thinking level"),
             "/mode" => self.pick_mode(),
+            "/theme" => self.pick_theme(),
+            "/config" => self.show_config(),
+            TUI => self.set_renderer(""),
             _ => self.chat.push(Item::Info(format!("{name} is not available while {} is working", self.agent_name()))),
         }
     }
@@ -890,15 +1120,19 @@ impl App {
     fn on_input(&mut self, event: Input) -> Result<()> {
         match event {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
-            Input::Paste(text) if self.dialog.is_none() => {
-                self.editor.insert(&text);
-                self.refresh_menu();
-            }
+            Input::Paste(text) if self.dialog.is_none() => match self.form.as_mut().filter(|_| self.panel.is_some()) {
+                Some(form) => form.paste(&text),
+                None => {
+                    self.editor.insert(&text);
+                    self.refresh_menu();
+                }
+            },
             Input::Resize(width, height) => {
                 self.screen.resize(width, height);
-                self.reset(true);
+                self.reset(Some(Wipe::Screen));
             }
             Input::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => self.click(mouse.row as usize),
                 MouseEventKind::ScrollUp => self.scroll += WHEEL,
                 MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(WHEEL),
                 _ => {}
@@ -969,27 +1203,11 @@ impl App {
             KeyCode::BackTab => self.cycle_mode(),
             KeyCode::Char('o') if control => {
                 self.expanded = !self.expanded;
-                self.reset(true);
+                self.reset(Some(Wipe::Screen));
             }
-            KeyCode::Char('l') if control => self.reset(true),
+            KeyCode::Char('l') if control => self.reset(Some(Wipe::Screen)),
             KeyCode::Char('d') if control && self.editor.is_empty() => self.quit = true,
-            KeyCode::Char('a') if control && !alt => self.editor.home(),
-            KeyCode::Char('e') if control && !alt => self.editor.end(),
-            KeyCode::Char('u') if control && !alt => self.editor.kill_before(),
-            KeyCode::Char('k') if control && !alt => self.editor.kill_after(),
-            KeyCode::Char('w') if control && !alt => self.editor.delete_word(),
-            KeyCode::Char('b') if alt && !control => self.editor.word_left(),
-            KeyCode::Char('f') if alt && !control => self.editor.word_right(),
-            KeyCode::Char(character) if !control || alt => self.editor.insert(character.encode_utf8(&mut [0; 4])),
-            KeyCode::Backspace if control || alt => self.editor.delete_word(),
-            KeyCode::Backspace => self.editor.backspace(),
-            KeyCode::Delete => self.editor.delete(),
-            KeyCode::Left if control || alt => self.editor.word_left(),
-            KeyCode::Right if control || alt => self.editor.word_right(),
-            KeyCode::Left => self.editor.left(),
-            KeyCode::Right => self.editor.right(),
-            KeyCode::Home => self.editor.home(),
-            KeyCode::End => self.editor.end(),
+            _ if self.editor.edit(key) => {}
             KeyCode::Up if self.editor.is_empty() && !self.queue.is_empty() => self.unqueue(),
             KeyCode::Up => {
                 self.editor.up();
@@ -1071,8 +1289,16 @@ impl App {
         self.refresh_menu();
     }
 
+    fn notice_effort(&mut self) {
+        let effort = self.option(&SessionConfigOptionCategory::ThoughtLevel).and_then(current).map(|(_, choice, _)| choice.value.0.to_string());
+        if effort != self.effort_seen {
+            self.effort_until = effort.as_ref().map(|_| Deadline::now() + EFFORT_NOTICE);
+            self.effort_seen = effort;
+        }
+    }
+
     fn status(&self) -> Status<'_> {
-        let effort = self.option(&SessionConfigOptionCategory::ThoughtLevel).and_then(current);
+        let effort = self.option(&SessionConfigOptionCategory::ThoughtLevel).and_then(current).filter(|_| self.effort_until.is_some());
         Status {
             cwd: &self.cwd_label,
             model: None,
@@ -1098,13 +1324,15 @@ impl App {
         if let Some(model) = self.model_name() {
             agent.push_str(&format!(" · {model}"));
         }
-        welcome::header(&agent, &self.cwd_label, width)
+        let top = self.screen.fullscreen.then(Line::blank);
+        top.into_iter().chain(welcome::header(&agent, &self.cwd_label, width)).collect()
     }
 
-    fn bottom(&self, width: usize, height: usize) -> Vec<Line> {
+    fn bottom(&self, width: usize, height: usize) -> (Vec<Line>, Cursor) {
         let mut lines = vec![Line::blank()];
         if let Some(activity) = self.activity().filter(|_| !matches!(self.dialog, Some((_, Pending::Permission(..))))) {
             lines.push(spinner(self.frame, &activity));
+            lines.extend(transcript::tasks(&self.chat.plan, width, height));
             lines.push(Line::blank());
         }
         for queued in &self.queue {
@@ -1115,11 +1343,17 @@ impl App {
         }
         if let Some((dialog, _)) = &self.dialog {
             lines.extend(dialog.lines(width, height.saturating_sub(lines.len())));
-            return lines;
+            return (lines, None);
+        }
+        if let Some(form) = self.form.as_ref().filter(|_| self.panel.is_some()) {
+            let (field, cursor) = form.lines(width);
+            let cursor = cursor.map(|(row, column)| (lines.len() + row, column));
+            lines.extend(field);
+            return (lines, cursor);
         }
         if let Some(panel) = &self.panel {
             lines.extend(panel.lines(width, height.saturating_sub(lines.len())));
-            return lines;
+            return (lines, None);
         }
         let model = self.model_name();
         let status = Status { model: model.as_deref(), ..self.status() };
@@ -1128,14 +1362,16 @@ impl App {
         {
             lines.push(effort);
         }
-        lines.push(rule(width, Some(Role::Border)));
+        lines.push(rule(width, Some(Role::PromptBorder)));
         let placeholder = match (&self.launch, self.chat.entries.iter().any(|entry| matches!(entry.item, Item::User(_)))) {
             (None, _) => Some(AGENT_PLACEHOLDER),
             (Some(_), false) => Some(PLACEHOLDER),
             (Some(_), true) => None,
         };
-        lines.extend(self.editor.lines(width, placeholder, true));
-        lines.push(rule(width, Some(Role::Border)));
+        let (field, (row, column)) = self.editor.lines(width, placeholder);
+        let cursor = Some((lines.len() + row, column));
+        lines.extend(field);
+        lines.push(rule(width, Some(Role::PromptBorder)));
         match &self.menu {
             Some(menu) => lines.extend(menu.lines(width, height)),
             None if self.exit_armed.is_some() => {
@@ -1143,46 +1379,69 @@ impl App {
             }
             None => lines.extend(status.lines(width, self.screen.fullscreen)),
         }
-        lines
+        (lines, cursor)
+    }
+
+    fn window_title(&self) -> String {
+        let glyph = match self.turn {
+            Some(_) => TITLE_GLYPHS[self.frame * TICK.as_millis() as usize / TITLE_STEP % TITLE_GLYPHS.len()],
+            None => TITLE_IDLE,
+        };
+        format!("{glyph} {}", self.title.as_deref().unwrap_or(NAME))
     }
 
     fn draw(&mut self) -> Result<()> {
+        self.notice_effort();
+        self.screen.title(&self.window_title());
         let (width, height) = (self.screen.width.max(1), self.screen.height.max(1));
         let starting = self.connecting || self.opening || self.installing.is_some();
         let mut fresh = Vec::new();
+        let mut fresh_origins = Vec::new();
         if !self.header_done && !starting {
             fresh.extend(self.header(width));
+            fresh_origins.resize(fresh.len(), None);
             self.header_done = true;
         }
         let mut live = Vec::new();
         if !self.header_done {
             live.extend(self.header(width));
         }
+        let mut live_origins = vec![None; live.len()];
         let blocks = transcript::blocks(&self.chat.entries[self.stable_until..], &self.view(width));
         for block in blocks {
+            let origin = block.folds.then_some((block.start, block.count));
             if self.header_done && live.is_empty() && block.stable {
                 self.stable_until += block.count;
+                fresh_origins.extend(iter::repeat_n(origin, block.lines.len()));
                 fresh.extend(block.lines);
             } else {
+                live_origins.extend(iter::repeat_n(origin, block.lines.len()));
                 live.extend(block.lines);
             }
         }
-        let bottom = self.bottom(width, height);
+        let (bottom, cursor) = self.bottom(width, height);
         if !self.screen.fullscreen {
+            let cursor = cursor.map(|(row, column)| (live.len() + row, column));
             live.extend(bottom);
             live.push(Line::blank());
-            return self.screen.classic(&fresh, &live);
+            return self.screen.classic(&fresh, &live, cursor);
         }
         self.stable_lines.extend(fresh);
+        self.stable_origins.extend(fresh_origins);
         let viewport = height.saturating_sub(bottom.len());
         let total = self.stable_lines.len() + live.len();
+        if let Some(top) = self.anchor.take() {
+            self.scroll = total.saturating_sub(top + viewport);
+        }
         self.scroll = self.scroll.min(total.saturating_sub(viewport));
         let end = total - self.scroll;
         let start = end.saturating_sub(viewport);
+        self.frame_top = start;
+        self.frame_origins = self.stable_origins.iter().chain(live_origins.iter()).skip(start).take(end - start).copied().collect();
         let mut frame: Vec<Line> = self.stable_lines.iter().chain(live.iter()).skip(start).take(end - start).cloned().collect();
         frame.resize(viewport, Line::blank());
         frame.extend(bottom);
-        self.screen.full(&frame)
+        self.screen.full(&frame, cursor.map(|(row, column)| (viewport + row, column)))
     }
 }
 
@@ -1212,4 +1471,18 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + '
 
 fn random(bound: usize) -> usize {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.subsec_nanos() as usize) % bound.max(1)
+}
+
+fn clock() -> String {
+    let now = ZonedDateTime::now();
+    let locale: Locale = sys_locale::get_locale().and_then(|name| name.parse().ok()).unwrap_or(Locale::UNKNOWN);
+    let time = Time::try_new(now.hour() as u8, now.minute() as u8, 0, 0);
+    let text = match (NoCalendarFormatter::try_new(locale.into(), T::hm()), time) {
+        (Ok(formatter), Ok(time)) => formatter.format(&time).to_string().replace(NARROW_SPACE, " "),
+        _ => now.strftime("%-I:%M %p").to_string(),
+    };
+    match text.strip_prefix('0') {
+        Some(numeric) if numeric.starts_with(|character: char| character.is_ascii_digit()) => numeric.to_owned(),
+        _ => text,
+    }
 }

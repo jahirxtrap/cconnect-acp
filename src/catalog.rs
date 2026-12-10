@@ -1,9 +1,13 @@
+use std::iter;
+
 use crate::registry::{Entry, Launch};
 use crate::ui::panel::{Panel, Row, Tab};
 use crate::ui::style::Role;
 
 pub const DISCOVER: usize = 0;
 pub const INSTALLED: usize = 1;
+pub const ADD: &str = "+add";
+const CUSTOM: &str = "custom";
 const TITLE: &str = "Agents";
 const NOUN: &str = "agents";
 const DISCOVER_FOOTER: &str = "↑/↓ to navigate · ←/→ to switch · space to toggle · / to search · enter to install · esc to close";
@@ -27,11 +31,16 @@ impl Listing {
         self.installed.as_ref().and_then(|launch| launch.version.clone()).unwrap_or_default()
     }
 
+    fn custom(&self) -> bool {
+        self.installed.as_ref().is_some_and(Launch::custom)
+    }
+
     pub fn status(&self) -> Option<(String, Role)> {
         match (self.installed.is_some(), self.outdated(), self.entry.as_ref().and_then(Entry::missing)) {
+            _ if self.custom() => Some((CUSTOM.to_owned(), Role::Success)),
             (true, Some(entry), _) => Some((format!("update {} → {}", self.version(), entry.version), Role::Warning)),
             (true, None, _) => Some((format!("installed {}", self.version()), Role::Success)),
-            (false, _, Some(missing)) => Some((missing.to_owned(), Role::Secondary)),
+            (false, _, Some(missing)) => Some((missing.to_owned(), Role::Inactive)),
             (false, _, None) => None,
         }
     }
@@ -75,7 +84,11 @@ pub fn panel(listed: &[Listing], current: Option<&str>, tab: usize) -> Panel {
     let updates = installed.iter().filter(|listing| listing.outdated().is_some()).count();
     let discover = Tab {
         name: "Discover",
-        summary: format!("{} agents in the ACP registry · {} installed", listed.len(), installed.len()),
+        summary: format!(
+            "{} agents in the ACP registry · {} installed",
+            listed.iter().filter(|listing| listing.entry.is_some()).count(),
+            installed.len()
+        ),
         placeholder: "Search agents…",
         noun: NOUN,
         groups: Vec::new(),
@@ -113,6 +126,7 @@ pub fn panel(listed: &[Listing], current: Option<&str>, tab: usize) -> Panel {
         groups: vec![
             ("Updates available".to_owned(), format!("{updates} to update · u to update")),
             ("Up to date".to_owned(), String::new()),
+            (String::new(), String::new()),
         ],
         rows: installed
             .iter()
@@ -122,10 +136,23 @@ pub fn panel(listed: &[Listing], current: Option<&str>, tab: usize) -> Panel {
                     Some(entry) => (("⚠", Role::Warning), format!("{} → {}", listing.version(), entry.version), 0),
                     None => (("✔", Role::Success), listing.version(), 1),
                 };
-                let meta = if in_use { format!("{meta} · in use") } else { meta };
-                let kind = listing.entry.as_ref().and_then(Entry::source);
+                let meta = match (in_use, meta.is_empty()) {
+                    (true, true) => "in use".to_owned(),
+                    (true, false) => format!("{meta} · in use"),
+                    (false, _) => meta,
+                };
+                let kind = listing.entry.as_ref().and_then(Entry::source).or_else(|| listing.custom().then_some(CUSTOM));
                 Row { key: listing.id.clone(), label: listing.name.clone(), glyph: Some(glyph), kind, meta, detail: None, group }
             })
+            .chain(iter::once(Row {
+                key: ADD.to_owned(),
+                label: "Add custom agent".to_owned(),
+                glyph: Some(("+", Role::Suggestion)),
+                kind: None,
+                meta: String::new(),
+                detail: None,
+                group: 2,
+            }))
             .collect(),
         checkable: false,
         footer: INSTALLED_FOOTER,

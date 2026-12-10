@@ -4,6 +4,7 @@ mod catalog;
 mod chat;
 mod cli;
 mod config;
+mod custom;
 mod files;
 mod registry;
 mod rpc;
@@ -20,7 +21,7 @@ use anyhow::Error;
 use clap::{Parser, Subcommand};
 use tokio::runtime::Runtime;
 
-use crate::app::Open;
+use crate::app::{Fixed, Open};
 use crate::cli::Printer;
 use crate::config::Config;
 use crate::registry::Launch;
@@ -63,7 +64,7 @@ struct Cli {
 enum Action {
     #[command(about = "Update cconnect-acp to its latest version")]
     Update,
-    #[command(about = "Manage the agents from the ACP registry")]
+    #[command(about = "Manage the agents from the ACP registry and your own")]
     Agent {
         #[command(subcommand)]
         action: AgentAction,
@@ -94,6 +95,19 @@ enum AgentAction {
     },
     #[command(about = "List the installed agents and their updates")]
     List,
+    #[command(about = "Add an agent of your own, run by any command that speaks ACP")]
+    Add {
+        #[arg(value_name = "name", help = "The name it shows with; its id comes from it")]
+        name: String,
+        #[arg(long = "env", value_name = "KEY=VALUE", value_parser = variable, help = "Set an environment variable for the agent")]
+        env: Vec<(String, String)>,
+        #[arg(last = true, required = true, value_name = "COMMAND", help = "The program that starts the agent, and its arguments")]
+        command: Vec<String>,
+    },
+}
+
+fn variable(text: &str) -> Result<(String, String), String> {
+    text.split_once('=').map(|(key, value)| (key.to_owned(), value.to_owned())).ok_or_else(|| format!("{text} is not KEY=VALUE"))
 }
 
 fn main() -> ExitCode {
@@ -110,17 +124,18 @@ fn main() -> ExitCode {
                 AgentAction::Update { agents } => cli::update(&printer, &agents),
                 AgentAction::Remove { agents } => cli::remove(&printer, &agents),
                 AgentAction::List => cli::list(&printer),
+                AgentAction::Add { name, env, command } => cli::add(&printer, &name, command, env),
             };
         }
         None => {}
     }
     let launch = match (cli.run.is_empty(), cli.agent) {
-        (false, _) => Some(Launch::custom(cli.run)),
+        (false, _) => Some(Launch::passed(cli.run)),
         (true, Some(id)) => match cli::ensure(&printer, &id) {
             Some(launch) => Some(launch),
             None => return ExitCode::FAILURE,
         },
-        (true, None) => None,
+        (true, None) => config.agent.as_deref().and_then(registry::installed),
     };
     let open = match cli.resume {
         Some(id) if id.is_empty() => Open::Pick,
@@ -128,10 +143,11 @@ fn main() -> ExitCode {
         None => Open::New,
     };
     let fullscreen = cli.fullscreen || (!cli.classic && config.fullscreen);
+    let fixed = Fixed { theme: cli.theme.is_some(), screen: cli.fullscreen || cli.classic };
     let outcome = current_dir()
         .map(|folder| acp::absolute(cli.cwd.unwrap_or(folder)))
         .map_err(Error::from)
-        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, config.auto_updates)))
+        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, config.auto_updates, fixed)))
         .map(|()| ExitCode::SUCCESS);
     cli::result(&printer, outcome)
 }
