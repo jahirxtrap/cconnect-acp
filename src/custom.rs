@@ -91,7 +91,7 @@ impl Form {
             }
         }
         lines.push(Line::blank());
-        let (field, (row, column)) = self.editor.lines(width.saturating_sub(INDENT.len()), None);
+        let (field, (row, column)) = self.editor.lines(width.saturating_sub(INDENT.len()), None, 0, None);
         let cursor = Some((lines.len() + row, INDENT.len() + column));
         lines.extend(field.into_iter().map(|line| Line::new([vec![Span::plain(INDENT)], line.spans].concat())));
         if let Some(error) = &self.error {

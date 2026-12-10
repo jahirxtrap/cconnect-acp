@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{
-    AvailableCommand, PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest, SelectedPermissionOutcome,
+    AvailableCommand, AvailableCommandInput, PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest, SelectedPermissionOutcome,
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
     SessionConfigSelectOptions, SessionConfigValueId, SessionId, SessionInfo, SessionModeId, SessionModeState, SessionUpdate, StopReason,
     UsageUpdate,
@@ -67,18 +67,20 @@ const AGENT_PLACEHOLDER: &str = "Type /agent to install or open an agent";
 const NO_AGENT: &str = "No agent open · /agent installs or opens one";
 const COMMANDS: [(&str, &str); 10] = [
     ("/agent", "Open, install, update or remove agents"),
-    ("/clear", "Start a new session"),
+    ("/clear", "Start a new session with empty context"),
     ("/config", "Open settings"),
-    ("/effort", EFFORT_TITLE),
-    ("/exit", "Exit"),
+    ("/effort", "Set the model's effort level"),
+    ("/exit", "Exit the CLI"),
     ("/mode", MODE_TITLE),
-    ("/model", MODEL_TITLE),
+    ("/model", "Switch model"),
     ("/resume", "Resume a previous session"),
     ("/theme", "Change the theme"),
-    ("/tui", "Set the terminal UI renderer (default | fullscreen)"),
+    ("/tui", "Set the terminal UI renderer (classic | fullscreen)"),
 ];
 const TUI: &str = "/tui";
-const RENDERERS: [&str; 2] = ["default", "fullscreen"];
+const RENDERERS: [&str; 2] = ["classic", "fullscreen"];
+const MODEL_HINT: &str = "[model]";
+const ARGUMENT_COMMANDS: [&str; 4] = [TUI, "/model", "/effort", "/mode"];
 const AUTO_UPDATES_LABEL: &str = "Auto-updates";
 const VERBOSE_LABEL: &str = "Verbose output";
 const SHOW_THINKING_LABEL: &str = "Show thinking summaries";
@@ -211,6 +213,7 @@ pub struct App {
     frame_total: usize,
     frame_sticky: Option<usize>,
     frame_pill: Option<(usize, usize)>,
+    frame_menu: Vec<(usize, usize)>,
     anchor: Option<usize>,
     opened: HashSet<usize>,
     quit: bool,
@@ -301,6 +304,7 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         frame_total: 0,
         frame_sticky: None,
         frame_pill: None,
+        frame_menu: Vec::new(),
         anchor: None,
         opened: HashSet::new(),
         quit: false,
@@ -438,6 +442,12 @@ impl App {
     }
 
     fn press(&mut self, column: usize, row: usize) {
+        if let Some(&(_, item)) = self.frame_menu.iter().find(|(shown, _)| *shown == row) {
+            if let Some(menu) = self.menu.as_mut() {
+                menu.pick(item);
+            }
+            return self.complete(false);
+        }
         self.selection = None;
         let count = self.clicks.press(column, row);
         if row >= self.frame_rows || matches!(self.target(column, row), Some(Target::Pill | Target::Sticky)) {
@@ -1408,11 +1418,12 @@ impl App {
             return;
         }
         let (word, argument) = trimmed.split_once(char::is_whitespace).map_or((trimmed, ""), |(word, rest)| (word, rest.trim()));
-        let local = self.local_commands().into_iter().find(|(name, _)| *name == word && (argument.is_empty() || *name == TUI));
+        let local = self.local_commands().into_iter().find(|(name, _)| *name == word && (argument.is_empty() || ARGUMENT_COMMANDS.contains(name)));
         if let Some((name, _)) = local {
             self.chat.push(Item::User(trimmed.to_owned()));
             match name {
                 TUI => self.set_renderer(&argument.to_lowercase()),
+                name if !argument.is_empty() => self.run_with_argument(name, argument),
                 name => self.run_command(name),
             }
             return;
@@ -1603,7 +1614,7 @@ impl App {
         Some(Mode { id: &choice.value.0, name: &choice.name, default: index == 0 || &*choice.value.0 == DEFAULT_MODE, cycles: count > 1 })
     }
 
-    fn local_commands(&self) -> Vec<(&'static str, &'static str)> {
+    fn local_commands(&self) -> Vec<(&'static str, String)> {
         COMMANDS
             .into_iter()
             .filter(|(name, _)| match *name {
@@ -1615,7 +1626,33 @@ impl App {
                 "/clear" => self.agent.is_some(),
                 _ => true,
             })
+            .map(|(name, description)| match (name, self.model_name()) {
+                ("/model", Some(model)) => (name, format!("{description} (currently {model})")),
+                _ => (name, description.to_owned()),
+            })
             .collect()
+    }
+
+    fn run_with_argument(&mut self, name: &str, argument: &str) {
+        let wanted = argument.to_lowercase();
+        let found = self.argument_choices(name).into_iter().find(|item| item.name.to_lowercase() == wanted);
+        match (name, found) {
+            ("/model", Some(item)) => self.set_by_value(SessionConfigOptionCategory::Model, &item.name),
+            ("/effort", Some(item)) => self.set_by_value(SessionConfigOptionCategory::ThoughtLevel, &item.name),
+            ("/mode", Some(item)) if self.modes.is_some() => self.set_mode(SessionModeId::new(item.name)),
+            ("/mode", Some(item)) => self.set_by_value(SessionConfigOptionCategory::Mode, &item.name),
+            (name, _) => {
+                let usage = self.argument_hint(name).unwrap_or_default().trim_matches(['[', ']']).to_owned();
+                self.chat.push(Item::Info(format!("Unknown value \"{argument}\". Usage: {name} <{usage}>")));
+            }
+        }
+    }
+
+    fn set_by_value(&mut self, category: SessionConfigOptionCategory, value: &str) {
+        if let Some(option) = self.option(&category) {
+            let id = option.id.clone();
+            self.set_option(id, SessionConfigValueId::new(value.to_owned()));
+        }
     }
 
     fn run_command(&mut self, name: &str) {
@@ -1774,6 +1811,20 @@ impl App {
     }
 
     fn refresh_menu(&mut self) {
+        if let Some((start, command, typed)) = self.argument_context() {
+            let choices = self.argument_choices(&command);
+            let widest = choices.iter().map(|item| item.name.width()).max().unwrap_or(0);
+            let lower = typed.to_lowercase();
+            let items: Vec<Suggestion> = choices.into_iter().filter(|item| item.name.to_lowercase().starts_with(&lower)).collect();
+            let kept = self.menu.as_ref().filter(|menu| menu.start == start && menu.arguments);
+            let (selected, active) = kept.map_or((0, false), |menu| (menu.selected, menu.active));
+            self.menu = (!items.is_empty()).then(|| Menu {
+                selected: selected.min(items.len() - 1),
+                active,
+                ..Menu::new(items, start, widest, &typed, true)
+            });
+            return;
+        }
         let Some((start, token)) = self.editor.token() else {
             self.menu = None;
             return;
@@ -1793,12 +1844,62 @@ impl App {
                 (items, widest)
             }
         };
-        let selected = self.menu.as_ref().filter(|menu| menu.start == start).map_or(0, |menu| menu.selected);
-        self.menu = (!items.is_empty()).then(|| Menu { selected: selected.min(items.len() - 1), ..Menu::new(items, start, widest) });
+        let query = token[1..].to_owned();
+        let selected = self.menu.as_ref().filter(|menu| menu.start == start && !menu.arguments).map_or(0, |menu| menu.selected);
+        self.menu = (!items.is_empty()).then(|| Menu { selected: selected.min(items.len() - 1), ..Menu::new(items, start, widest, &query, false) });
+    }
+
+    fn argument_context(&self) -> Option<(usize, String, String)> {
+        let text = self.editor.before();
+        if !self.editor.at_end() || !text.starts_with('/') {
+            return None;
+        }
+        let (command, typed) = text.split_once(' ')?;
+        (!typed.contains(char::is_whitespace)).then(|| (command.len() + 1, command.to_owned(), typed.to_owned()))
+    }
+
+    fn known_command(&self, name: &str) -> bool {
+        self.all_commands().iter().any(|item| item.name == name)
+    }
+
+    fn argument_hint(&self, command: &str) -> Option<String> {
+        let values = |choices: Vec<Suggestion>| (!choices.is_empty()).then(|| format!("[{}]", choices.iter().map(|item| item.name.as_str()).collect::<Vec<_>>().join("|")));
+        match command {
+            TUI => values(self.argument_choices(command)),
+            "/model" => self.option(&SessionConfigOptionCategory::Model).map(|_| MODEL_HINT.to_owned()),
+            "/effort" | "/mode" => values(self.argument_choices(command)),
+            _ => self.commands.iter().find(|item| format!("/{}", item.name) == command).and_then(|item| match &item.input {
+                Some(AvailableCommandInput::Unstructured(input)) => Some(input.hint.clone()),
+                _ => None,
+            }),
+        }
+    }
+
+    fn argument_choices(&self, command: &str) -> Vec<Suggestion> {
+        let option_choices = |category: &SessionConfigOptionCategory| {
+            self.option(category).map(choices).unwrap_or_default().into_iter().map(|choice| Suggestion {
+                name: choice.value.0.to_string(),
+                description: choice.description.clone().unwrap_or_else(|| choice.name.clone()),
+            })
+        };
+        match command {
+            TUI => RENDERERS.iter().map(|name| Suggestion { name: (*name).to_owned(), description: String::new() }).collect(),
+            "/model" => option_choices(&SessionConfigOptionCategory::Model).collect(),
+            "/effort" => option_choices(&SessionConfigOptionCategory::ThoughtLevel).collect(),
+            "/mode" => match &self.modes {
+                Some(modes) => modes
+                    .available_modes
+                    .iter()
+                    .map(|mode| Suggestion { name: mode.id.0.to_string(), description: mode.description.clone().unwrap_or_else(|| mode.name.clone()) })
+                    .collect(),
+                None => option_choices(&SessionConfigOptionCategory::Mode).collect(),
+            },
+            _ => Vec::new(),
+        }
     }
 
     fn all_commands(&self) -> Vec<Suggestion> {
-        let local = self.local_commands().into_iter().map(|(name, description)| Suggestion { name: name.to_owned(), description: description.to_owned() });
+        let local = self.local_commands().into_iter().map(|(name, description)| Suggestion { name: name.to_owned(), description });
         let remote = self.commands.iter().map(|command| Suggestion { name: format!("/{}", command.name), description: command.description.clone() });
         let mut items: Vec<Suggestion> = local.chain(remote).collect();
         items.sort_by(|left, right| left.name.cmp(&right.name));
@@ -1808,7 +1909,21 @@ impl App {
 
     fn complete(&mut self, submit: bool) {
         let Some(menu) = self.menu.take() else { return };
-        let Some(item) = menu.current().cloned() else { return };
+        let item = match menu.current() {
+            Some(item) => item.clone(),
+            None if submit => return self.submit(),
+            None => match menu.items.first() {
+                Some(item) => item.clone(),
+                None => return,
+            },
+        };
+        if menu.arguments {
+            self.editor.replace_token(menu.start, &item.name);
+            if submit {
+                self.submit();
+            }
+            return self.refresh_menu();
+        }
         if item.name.starts_with('/') {
             let takes_input = self.commands.iter().any(|command| format!("/{}", command.name) == item.name && command.input.is_some());
             self.editor.replace_token(menu.start, &format!("{} ", item.name));
@@ -1913,12 +2028,16 @@ impl App {
             (Some(_), false) => Some(PLACEHOLDER),
             (Some(_), true) => None,
         };
-        let (field, (row, column)) = self.editor.lines(width, placeholder);
+        let typed = self.editor.before();
+        let word = typed.split(char::is_whitespace).next().unwrap_or_default();
+        let command = if word.starts_with('/') && self.known_command(word) { word.chars().count() } else { 0 };
+        let hint = typed.strip_suffix(' ').filter(|bare| command > 0 && *bare == word).and_then(|bare| self.argument_hint(bare));
+        let (field, (row, column)) = self.editor.lines(width, placeholder, command, hint.as_deref());
         let cursor = Some((lines.len() + row, column));
         lines.extend(field);
         lines.push(rule(width, Some(Role::PromptBorder)));
         match &self.menu {
-            Some(menu) if !self.screen.fullscreen => lines.extend(menu.lines(width, height, false)),
+            Some(menu) if !self.screen.fullscreen => lines.extend(menu.rows(width, height, false).into_iter().map(|(line, _)| line)),
             _ if self.exit_armed.is_some() => {
                 lines.push(Line::new(vec![Span::new("  Press Ctrl-C again to exit", SECONDARY)]));
             }
@@ -2028,11 +2147,14 @@ impl App {
             }
         }
         frame.extend(bottom);
+        self.frame_menu.clear();
         if let (Some(menu), Some(end)) = (&self.menu, prompt_top) {
-            let overlay: Vec<Line> = iter::once(Line::blank()).chain(menu.lines(width, height, true)).collect();
+            let overlay: Vec<(Line, Option<usize>)> = iter::once((Line::blank(), None)).chain(menu.rows(width, height, true)).collect();
             let from = end.saturating_sub(overlay.len());
             let skip = overlay.len() - (end - from);
-            frame.splice(from..end, overlay.into_iter().skip(skip));
+            let shown: Vec<(Line, Option<usize>)> = overlay.into_iter().skip(skip).collect();
+            self.frame_menu = shown.iter().enumerate().filter_map(|(offset, (_, item))| item.map(|item| (from + offset, item))).collect();
+            frame.splice(from..end, shown.into_iter().map(|(line, _)| line));
         }
         self.screen.full(&frame, cursor.map(|(row, column)| (viewport + row, column)))
     }

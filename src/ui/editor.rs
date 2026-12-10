@@ -4,7 +4,7 @@ use unicode_width::UnicodeWidthChar;
 use super::style::{Role, Style};
 use super::text::{Line, Span};
 
-const PROMPT: &str = "❯ ";
+const PROMPT: &str = "❯\u{a0}";
 const HANG: &str = "  ";
 
 #[derive(Default)]
@@ -196,7 +196,26 @@ impl Editor {
         self.cursor = start + with.len();
     }
 
-    pub fn lines(&self, width: usize, placeholder: Option<&str>) -> (Vec<Line>, (usize, usize)) {
+    pub fn at_end(&self) -> bool {
+        self.cursor == self.text.len()
+    }
+
+    pub fn lines(&self, width: usize, placeholder: Option<&str>, command: usize, argument_hint: Option<&str>) -> (Vec<Line>, (usize, usize)) {
+        let (mut lines, cursor) = self.plain_lines(width, placeholder);
+        if let Some(first) = lines.first_mut().filter(|_| command > 0 && !self.text.is_empty()) {
+            let typed = first.spans.pop().map(|span| span.text).unwrap_or_default();
+            let cut = typed.char_indices().nth(command).map_or(typed.len(), |(offset, _)| offset);
+            first.spans.push(Span::new(&typed[..cut], Style::new().fg(Role::Suggestion)));
+            first.spans.push(Span::plain(&typed[cut..]));
+        }
+        if let Some(hint) = argument_hint.filter(|_| self.at_end() && lines.len() == 1) {
+            lines[0].spans.push(Span::plain(" "));
+            lines[0].spans.push(Span::new(hint, Style::new().fg(Role::Inactive)));
+        }
+        (lines, cursor)
+    }
+
+    fn plain_lines(&self, width: usize, placeholder: Option<&str>) -> (Vec<Line>, (usize, usize)) {
         let margin = HANG.len();
         if self.text.is_empty() {
             let hint = Span::new(placeholder.unwrap_or_default(), Style::new().dim());
