@@ -28,7 +28,7 @@ use crate::acp::{Agent, Event, Opened, home_relative, session_title};
 use crate::chat::{Chat, Item};
 use crate::catalog::{self, ADD, DISCOVER, INSTALLED, Listing, listings};
 use crate::clipboard;
-use crate::config::{self, AUTO_SCROLL, AUTO_UPDATES, COPY_ON_SELECT, Config, FULLSCREEN, THEME, VERBOSE};
+use crate::config::{self, AUTO_SCROLL, AUTO_UPDATES, COPY_ON_SELECT, Config, FULLSCREEN, SHOW_THINKING, THEME, VERBOSE};
 use crate::custom;
 use crate::ui::panel::{Outcome, Panel};
 use crate::files;
@@ -81,6 +81,7 @@ const TUI: &str = "/tui";
 const RENDERERS: [&str; 2] = ["default", "fullscreen"];
 const AUTO_UPDATES_LABEL: &str = "Auto-updates";
 const VERBOSE_LABEL: &str = "Verbose output";
+const SHOW_THINKING_LABEL: &str = "Show thinking summaries";
 const COPY_ON_SELECT_LABEL: &str = "Copy on select";
 const AUTO_SCROLL_LABEL: &str = "Auto-scroll";
 const THEME_LABEL: &str = "Theme";
@@ -223,6 +224,7 @@ pub struct App {
     copy_on_select: bool,
     auto_scroll: bool,
     verbose: bool,
+    show_thinking: bool,
 }
 
 pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme, fullscreen: bool, config: &Config, fixed: Fixed) -> Result<()> {
@@ -284,6 +286,7 @@ pub async fn run(launch: Option<Launch>, open: Open, cwd: PathBuf, theme: Theme,
         copy_on_select: config.copy_on_select,
         auto_scroll: config.auto_scroll,
         verbose: config.verbose,
+        show_thinking: config.show_thinking,
         stable_until: 0,
         stable_lines: Vec::new(),
         stable_origins: Vec::new(),
@@ -377,8 +380,7 @@ impl App {
             cwd: &self.cwd,
             agent: self.agent_name(),
             expanded: self.expanded || self.verbose,
-            verbose: self.verbose,
-            last_thought: self.chat.entries.iter().rposition(|entry| matches!(entry.item, Item::Thought(_))),
+            thinking: self.show_thinking,
             collapsed: self.screen.fullscreen,
             settled: self.turn.is_none() && !self.opening,
             terminals: self.agent.as_ref().map(|agent| agent.terminals.as_ref()),
@@ -1298,7 +1300,10 @@ impl App {
         }
         let pick = |category: &SessionConfigOptionCategory| self.option(category).and_then(current).map(|(_, choice, _)| choice.name.clone());
         let setting = |id, label: &str, value| Setting { id, label: label.to_owned(), value };
-        let mut entries = vec![setting(VERBOSE, VERBOSE_LABEL, Value::Toggle(self.verbose))];
+        let mut entries = vec![
+            setting(VERBOSE, VERBOSE_LABEL, Value::Toggle(self.verbose)),
+            setting(SHOW_THINKING, SHOW_THINKING_LABEL, Value::Toggle(self.show_thinking)),
+        ];
         if self.screen.fullscreen {
             entries.push(setting(COPY_ON_SELECT, COPY_ON_SELECT_LABEL, Value::Toggle(self.copy_on_select)));
             entries.push(setting(AUTO_SCROLL, AUTO_SCROLL_LABEL, Value::Toggle(self.auto_scroll)));
@@ -1338,6 +1343,11 @@ impl App {
             VERBOSE => {
                 self.verbose = !self.verbose;
                 config::save(VERBOSE, self.verbose);
+                self.reset(Some(Wipe::Screen));
+            }
+            SHOW_THINKING => {
+                self.show_thinking = !self.show_thinking;
+                config::save(SHOW_THINKING, self.show_thinking);
                 self.reset(Some(Wipe::Screen));
             }
             COPY_ON_SELECT => {

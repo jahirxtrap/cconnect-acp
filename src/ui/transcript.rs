@@ -11,7 +11,7 @@ use super::markdown;
 use super::style::{BOLD, ERROR, Role, SECONDARY, Style, WARNING};
 use super::text::{Line, Span, file_url, plain, truncate, wrap};
 use crate::acp::home_relative;
-use crate::chat::{Entry, Item, content_text};
+use crate::chat::{Entry, Item, Thought, content_text};
 use crate::terminals::Terminals;
 
 pub const INDENT: &str = "  ";
@@ -23,6 +23,8 @@ const FILE_LINES: usize = 10;
 const DIFF_CONTEXT: usize = 3;
 const DIFF_MARGIN: usize = 7;
 pub const EXPAND: &str = "(ctrl+o to expand)";
+const THOUGHT: &str = "Thought";
+const THOUGHT_MARK: &str = "∴ ";
 const DESCRIPTION: &str = "description";
 
 #[derive(Clone)]
@@ -36,14 +38,7 @@ pub struct View<'a> {
     pub terminals: Option<&'a Terminals>,
     pub opened: &'a HashSet<usize>,
     pub base: usize,
-    pub verbose: bool,
-    pub last_thought: Option<usize>,
-}
-
-impl View<'_> {
-    fn shows_thought(&self, index: usize) -> bool {
-        self.verbose || (self.expanded && self.last_thought == Some(self.base + index))
-    }
+    pub thinking: bool,
 }
 
 pub struct Block {
@@ -58,7 +53,10 @@ pub fn blocks(entries: &[Entry], view: &View) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut index = 0;
     let opened = |index: usize| view.opened.contains(&(view.base + index));
-    let hidden = |index: usize| matches!(entries[index].item, Item::Thought(_)) && !view.shows_thought(index);
+    let hidden = |index: usize| match &entries[index] {
+        Entry { item: Item::Thought(_), sealed, .. } => !view.thinking || !*sealed,
+        _ => false,
+    };
     while index < entries.len() {
         let start = index;
         let mut lines = Vec::new();
@@ -128,7 +126,7 @@ fn item(entry: &Entry, view: &View) -> Vec<Line> {
         Item::Agent(text) => {
             markdown::render(text, width, &[Span::new(BULLET, Style::new().fg(Role::Text))], &[Span::plain(INDENT)])
         }
-        Item::Thought(text) => thought(text, view),
+        Item::Thought(entry) => thought(entry, view),
         Item::Tool(call) => tool(call, view),
         Item::Interrupted => {
             vec![Line::new(vec![Span::new(format!("{ELBOW}Interrupted · What should {} do instead?", view.agent), SECONDARY)])]
@@ -150,11 +148,17 @@ pub fn user(text: &str, width: usize) -> Vec<Line> {
         .collect()
 }
 
-fn thought(text: &str, view: &View) -> Vec<Line> {
-    let style = SECONDARY.italic();
-    let mut lines = vec![Line::new(vec![Span::new("∴ Thinking…", style)]), Line::blank()];
-    lines.extend(wrap(&[Span::new(plain(text).trim(), SECONDARY)], view.width, &[Span::plain(INDENT)], &[Span::plain(INDENT)]));
-    lines
+fn thought(thought: &Thought, view: &View) -> Vec<Line> {
+    if view.expanded {
+        return markdown::render(thought.text.trim(), view.width, &[Span::new(THOUGHT_MARK, SECONDARY)], &[Span::plain(INDENT)]);
+    }
+    let mut spans = vec![Span::plain(INDENT), Span::new(THOUGHT, SECONDARY)];
+    if let Some(took) = thought.took {
+        spans.push(Span::new(" for ", SECONDARY));
+        spans.push(Span::new(duration(took), SECONDARY.bold()));
+    }
+    spans.push(Span::new(hint(view), SECONDARY));
+    vec![Line::new(spans)]
 }
 
 fn running(item: &Item) -> bool {

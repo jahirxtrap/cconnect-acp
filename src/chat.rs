@@ -1,13 +1,19 @@
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_client_protocol_schema::v1::{ContentBlock, PlanEntry, PlanEntryStatus, SessionUpdate, ToolCall, ToolCallUpdate};
+
+pub struct Thought {
+    pub text: String,
+    started: Option<Instant>,
+    pub took: Option<Duration>,
+}
 
 pub enum Item {
     Notice(String),
     User(String),
     Agent(String),
-    Thought(String),
+    Thought(Thought),
     Tool(Box<ToolCall>),
     Interrupted,
     Info(String),
@@ -53,6 +59,11 @@ impl Chat {
     pub fn seal(&mut self) {
         if let Some(last) = self.entries.last_mut() {
             last.sealed = true;
+            if let Item::Thought(thought) = &mut last.item
+                && thought.took.is_none()
+            {
+                thought.took = thought.started.map(|started| started.elapsed());
+            }
         }
     }
 
@@ -76,10 +87,14 @@ impl Chat {
                 Item::Agent(text) => Some(text),
                 _ => None,
             }),
-            SessionUpdate::AgentThoughtChunk(chunk) => self.append(&chunk.content, Item::Thought, |item| match item {
-                Item::Thought(text) => Some(text),
-                _ => None,
-            }),
+            SessionUpdate::AgentThoughtChunk(chunk) => self.append(
+                &chunk.content,
+                |text| Item::Thought(Thought { text, started: (!replaying).then(Instant::now), took: None }),
+                |item| match item {
+                    Item::Thought(thought) => Some(&mut thought.text),
+                    _ => None,
+                },
+            ),
             SessionUpdate::ToolCall(call) => self.tool(call),
             SessionUpdate::ToolCallUpdate(update) => self.update_tool(update),
             SessionUpdate::Plan(plan) => {
@@ -92,7 +107,7 @@ impl Chat {
         true
     }
 
-    fn append(&mut self, content: &ContentBlock, make: fn(String) -> Item, text_of: fn(&mut Item) -> Option<&mut String>) {
+    fn append(&mut self, content: &ContentBlock, make: impl FnOnce(String) -> Item, text_of: fn(&mut Item) -> Option<&mut String>) {
         let Some(piece) = content_text(content) else { return };
         if let Some(entry) = self.entries.last_mut().filter(|entry| !entry.sealed)
             && let Some(text) = text_of(&mut entry.item)
