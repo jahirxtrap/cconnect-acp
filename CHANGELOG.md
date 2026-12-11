@@ -1,7 +1,6 @@
-- The `/` menu picks and orders commands as Claude Code does: it also searches their descriptions, leaves nothing selected when what you typed is not the start of a command, and highlights the match in the description too
-- Pointing at a suggestion highlights it for `Enter` and `Tab`, a click fills it in, and a click in the box moves the cursor there
-- The agent's commands show in the `/` menu as soon as a chat opens, from the last list it sent
-- `/color` and `--color` color the prompt bar as Claude Code does, and `--name` shows the session name in its top border
-- A pasted image shows as `[Image #1]` and reaches the agent inside the message when it accepts images; any other pasted file goes as a link it can read
-- Text pasted on Windows with several lines stays in the box instead of being sent line by line
-- The agent no longer renames the terminal tab
+- Tool calls fold into one line as in Claude Code, thinking included: reads, searches and listings, plus every shell command in fullscreen and only the read-only ones in the classic view, with failures counted and MCP calls named by server
+- A running group reads like Claude Code's, with the command or the thinking under it
+- Tool rows use Claude Code's names, arguments and results: Update, Search, Web Search, Fetch, MCP tools, `Read N lines`, `Found N files`, `Done` for a silent command, and errors without code fences
+- Agents launched together show as one tree, a finished foreground agent shows its tool uses, tokens and time, and the calls made inside an agent stay out of the conversation
+- Diffs start at the file's real line and highlight the changed words in every theme
+- A pasted message shows without its paste markers, and two agent messages in a row no longer run together
