@@ -3,7 +3,9 @@ use std::mem;
 use std::path::{MAIN_SEPARATOR, Path};
 use std::time::Duration;
 
-use agent_client_protocol_schema::v1::{Diff, PlanEntry, PlanEntryStatus, ToolCall, ToolCallContent, ToolCallStatus, ToolKind};
+use agent_client_protocol_schema::v1::{
+    ContentBlock, Diff, EmbeddedResourceResource, PlanEntry, PlanEntryStatus, ToolCall, ToolCallContent, ToolCallStatus, ToolKind,
+};
 use serde_json::Value;
 use similar::{Change, ChangeTag, TextDiff};
 
@@ -40,6 +42,7 @@ const BACKGROUNDED: &str = "Backgrounded agent";
 const ERROR_PREFIX: &str = "Error: ";
 const FENCE: &str = "```";
 const NO_OUTPUT: &str = "Done";
+const MARKDOWN: &str = "text/markdown";
 const USER_MARGIN: usize = 2;
 const FULLSCREEN_OUTPUT_MARGIN: usize = 5;
 const PASTED: [&str; 2] = ["<pasted_content id=", "</pasted_content id="];
@@ -249,7 +252,7 @@ enum Fold {
 }
 
 fn fold(call: &ToolCall, view: &View) -> Option<Fold> {
-    if diffs(call).next().is_some() {
+    if diffs(call).next().is_some() || markdown_output(call).is_some() {
         return None;
     }
     if let Some(server) = call.name.as_deref().and_then(mcp_server) {
@@ -634,6 +637,8 @@ fn tool(call: &ToolCall, view: &View) -> Vec<Line> {
         let noun = if call.raw_input.as_ref().and_then(|input| input.get(OUTPUT_MODE)).and_then(Value::as_str) == Some(CONTENT_MODE) { "line" } else { "file" };
         lines.push(Line::new([elbow(), vec![Span::plain("Found ")], count(found.len(), noun).into()].concat()));
         lines.extend(listing(&found.join("\n"), false, view, vec![Span::plain(HANG)]));
+    } else if let Some(markdown) = markdown_output(call).filter(|_| finished && lines.len() == heading_lines) {
+        lines.extend(rendered(markdown, view));
     } else if !text.trim().is_empty() && (failed || lines.len() == heading_lines) {
         lines.extend(output(&text, failed, view));
     } else if lines.len() == heading_lines && active(call) {
@@ -684,22 +689,59 @@ fn output_text(call: &ToolCall, terminals: Option<&Terminals>) -> String {
     }
 }
 
+fn markdown_output(call: &ToolCall) -> Option<&str> {
+    call.content.iter().find_map(|content| match content {
+        ToolCallContent::Content(content) => match &content.content {
+            ContentBlock::Resource(embedded) => match &embedded.resource {
+                EmbeddedResourceResource::TextResourceContents(resource) if resource.mime_type.as_deref() == Some(MARKDOWN) => {
+                    Some(resource.text.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
 fn output(text: &str, failed: bool, view: &View) -> Vec<Line> {
     listing(text, failed, view, elbow())
+}
+
+fn output_width(view: &View) -> usize {
+    if view.collapsed { view.width.saturating_sub(FULLSCREEN_OUTPUT_MARGIN) } else { view.width }
+}
+
+fn shown_lines(total: usize, view: &View) -> usize {
+    if view.expanded { total } else { total.min(OUTPUT_LINES) }
+}
+
+fn more_lines(hidden: usize, view: &View) -> Line {
+    Line::new(vec![Span::plain(HANG), Span::new(format!("… +{hidden} lines{}", hint(view)), SECONDARY)])
 }
 
 fn listing(text: &str, failed: bool, view: &View, lead: Vec<Span>) -> Vec<Line> {
     let style = if failed { ERROR } else { Style::new() };
     let all: Vec<&str> = text.trim_end().lines().collect();
-    let shown = if view.expanded { all.len() } else { all.len().min(OUTPUT_LINES) };
+    let shown = shown_lines(all.len(), view);
     let mut lines = Vec::new();
-    let width = if view.collapsed { view.width.saturating_sub(FULLSCREEN_OUTPUT_MARGIN) } else { view.width };
     for (index, line) in all[..shown].iter().enumerate() {
         let first = if index == 0 { lead.clone() } else { vec![Span::plain(HANG)] };
-        lines.extend(wrap(&[Span::new(*line, style)], width, &first, &[Span::plain(HANG)]));
+        lines.extend(wrap(&[Span::new(*line, style)], output_width(view), &first, &[Span::plain(HANG)]));
     }
     if shown < all.len() {
-        lines.push(Line::new(vec![Span::plain(HANG), Span::new(format!("… +{} lines{}", all.len() - shown, hint(view)), SECONDARY)]));
+        lines.push(more_lines(all.len() - shown, view));
+    }
+    lines
+}
+
+fn rendered(source: &str, view: &View) -> Vec<Line> {
+    let mut lines = markdown::render(source.trim(), output_width(view), &elbow(), &[Span::plain(HANG)]);
+    let shown = shown_lines(lines.len(), view);
+    if shown < lines.len() {
+        let hidden = lines.len() - shown;
+        lines.truncate(shown);
+        lines.push(more_lines(hidden, view));
     }
     lines
 }
