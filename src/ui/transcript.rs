@@ -768,7 +768,38 @@ fn written(number: usize, digits: usize, text: &str, language: Option<&str>, wid
     wrap(&spans, width.saturating_sub(DIFF_MARGIN), &[Span::plain(HANG), prefix], &[Span::plain(HANG), hang])
 }
 
-fn numbered(number: usize, digits: usize, mark: Mark, text: &Marked, width: usize) -> Vec<Line> {
+fn colored(text: &Marked, language: Option<&str>, body: Style, word: Option<Role>) -> Vec<Span> {
+    let line: String = text.iter().map(|(piece, _)| piece.as_str()).collect();
+    let syntax = match language {
+        Some(_) => highlight(&line, language),
+        None => vec![Span::new(&line, Style::new())],
+    };
+    let mut marks = Vec::new();
+    let mut at = 0;
+    for (piece, marked) in text {
+        if *marked {
+            marks.push(at..at + piece.len());
+        }
+        at += piece.len();
+    }
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for span in syntax {
+        let mut rest = span.text.as_str();
+        while !rest.is_empty() {
+            let inside = marks.iter().find(|range| range.contains(&at));
+            let end = inside.map_or_else(|| marks.iter().map(|range| range.start).filter(|start| *start > at).min().unwrap_or(usize::MAX), |range| range.end);
+            let (head, tail) = rest.split_at((end - at).min(rest.len()));
+            let style = Style { fg: span.style.fg.or(body.fg), ..body };
+            spans.push(Span::new(head, match (inside, word) { (Some(_), Some(role)) => style.bg(role), _ => style }));
+            at += head.len();
+            rest = tail;
+        }
+    }
+    spans
+}
+
+fn numbered(number: usize, digits: usize, mark: Mark, text: &Marked, language: Option<&str>, width: usize) -> Vec<Line> {
     let (marker, gutter, body, word) = match mark {
         Mark::Same => (" ", Style::new().fg(Role::DiffContext), Style::new().fg(Role::DiffContext), None),
         Mark::Added => (
@@ -787,10 +818,7 @@ fn numbered(number: usize, digits: usize, mark: Mark, text: &Marked, width: usiz
     let prefix = Span::new(format!(" {number:>digits$} {marker}"), gutter);
     let hang = Span::new(" ".repeat(prefix.width()), body);
     let end = width.saturating_sub(DIFF_MARGIN);
-    let spans: Vec<Span> = text
-        .iter()
-        .map(|(piece, marked)| Span::new(piece, match (marked, word) { (true, Some(role)) => body.bg(role), _ => body }))
-        .collect();
+    let spans = colored(text, language, body, word);
     let mut lines = wrap(&spans, end, &[Span::plain(HANG), prefix], &[Span::plain(HANG), hang]);
     if body.bg.is_some() {
         for line in &mut lines {
@@ -828,6 +856,7 @@ fn words(old: &str, new: &str) -> Option<(Marked, Marked)> {
 
 fn diff_lines(diff: &Diff, view: &View, start: usize, totals: Option<(usize, usize)>) -> Vec<Line> {
     let path = located(&diff.path, view.cwd, view.expanded);
+    let language = code_language(&diff.path);
     let Some(old) = diff.old_text.as_deref() else {
         let all: Vec<String> = diff.new_text.lines().map(plain).collect();
         let target = Span::new(path, BOLD).linked(Some(file_url(&view.cwd.join(&diff.path))));
@@ -835,7 +864,6 @@ fn diff_lines(diff: &Diff, view: &View, start: usize, totals: Option<(usize, usi
         let mut lines = wrap(&heading, view.width, &elbow(), &[Span::plain(HANG)]);
         let shown = if view.expanded { all.len() } else { all.len().min(FILE_LINES) };
         let digits = shown.to_string().len();
-        let language = code_language(&diff.path);
         for (index, line) in all[..shown].iter().enumerate() {
             lines.extend(written(index + 1, digits, line, language.as_deref(), view.width));
         }
@@ -891,7 +919,7 @@ fn diff_lines(diff: &Diff, view: &View, start: usize, totals: Option<(usize, usi
                     ChangeTag::Equal => (change.new_index(), Mark::Same, None),
                 };
                 let text = marked.unwrap_or_else(|| whole(&text_of(change)));
-                lines.extend(numbered(number.unwrap_or_default() + start + 1, digits, mark, &text, view.width));
+                lines.extend(numbered(number.unwrap_or_default() + start + 1, digits, mark, &text, language.as_deref(), view.width));
             }
         }
     }
