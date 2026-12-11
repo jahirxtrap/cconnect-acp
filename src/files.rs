@@ -4,6 +4,8 @@ use ignore::WalkBuilder;
 
 const LIMIT: usize = 20_000;
 const SHOWN: usize = 50;
+const IMAGE_TYPES: [(&str, &str); 5] =
+    [("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp")];
 
 pub fn list(cwd: &Path) -> Vec<String> {
     WalkBuilder::new(cwd)
@@ -44,11 +46,37 @@ pub fn matching(files: &[String], query: &str) -> Vec<String> {
 
 pub fn mentioned(text: &str, cwd: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
-    for token in text.split_whitespace().filter_map(|word| word.strip_prefix('@')) {
-        let path = cwd.join(token.trim_end_matches(['.', ',', ';', ':', ')', '?', '!']));
+    for token in tokens(text) {
+        let mention = token.strip_prefix('@');
+        let trimmed = mention.unwrap_or(token).trim_end_matches(['.', ',', ';', ':', ')', '?', '!']);
+        let path = Path::new(trimmed);
+        let path = if path.is_absolute() { path.to_path_buf() } else if mention.is_some() { cwd.join(path) } else { continue };
         if path.is_file() && !paths.contains(&path) {
             paths.push(path);
         }
     }
     paths
+}
+
+pub fn pasted(text: &str, cwd: &Path) -> Option<PathBuf> {
+    let trimmed = text.trim();
+    let bare = trimmed.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap_or(trimmed);
+    (!bare.is_empty() && !bare.contains('\n')).then(|| cwd.join(bare)).filter(|path| path.is_file())
+}
+
+pub fn image_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    IMAGE_TYPES.iter().find(|(known, _)| *known == extension).map(|(_, mime)| *mime)
+}
+
+fn tokens(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    for (index, piece) in text.split('"').enumerate() {
+        if index % 2 == 1 {
+            found.push(piece);
+        } else {
+            found.extend(piece.split_whitespace());
+        }
+    }
+    found
 }

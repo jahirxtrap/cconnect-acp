@@ -5,7 +5,7 @@ use agent_client_protocol_schema::v1::{
     AgentRequest, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAction,
     FileSystemCapabilities, Implementation, InitializeRequest, InitializeResponse, KillTerminalResponse, ListSessionsRequest,
     ListSessionsResponse, LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
-    ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink,
+    ImageContent, ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink,
     RequestPermissionResponse, ResumeSessionRequest, SessionConfigOption, SessionConfigOptionValue, SessionId, SessionInfo,
     SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent,
     WaitForTerminalExitResponse, WriteTextFileRequest, WriteTextFileResponse,
@@ -13,11 +13,14 @@ use agent_client_protocol_schema::v1::{
 use agent_client_protocol_schema::v1::AgentNotification;
 use agent_client_protocol_schema::ProtocolVersion;
 use anyhow::{Result, anyhow};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::fs;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::files;
 use crate::rpc::{Incoming, Rpc};
 use crate::terminals::Terminals;
 
@@ -70,6 +73,10 @@ impl Agent {
         self.info.agent_capabilities.session_capabilities.list.is_some()
     }
 
+    pub fn takes_images(&self) -> bool {
+        self.info.agent_capabilities.prompt_capabilities.image
+    }
+
     pub async fn new_session(&self, cwd: &Path) -> Result<Opened> {
         let response: NewSessionResponse = self.rpc.request("session/new", &NewSessionRequest::new(cwd)).await?;
         Ok(Opened { session_id: response.session_id, modes: response.modes, options: response.config_options.unwrap_or_default() })
@@ -92,12 +99,19 @@ impl Agent {
         Ok(response.sessions)
     }
 
-    pub async fn prompt(&self, session_id: SessionId, text: String, files: Vec<PathBuf>) -> Result<PromptResponse> {
-        let links = files.into_iter().map(|path| {
+    pub async fn prompt(&self, session_id: SessionId, text: String, files: Vec<PathBuf>, images: Vec<PathBuf>) -> Result<PromptResponse> {
+        let link = |path: &Path| {
             let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
-            ContentBlock::ResourceLink(ResourceLink::new(name, file_uri(&path)))
-        });
-        let blocks = std::iter::once(ContentBlock::Text(TextContent::new(text))).chain(links).collect();
+            ContentBlock::ResourceLink(ResourceLink::new(name, file_uri(path)))
+        };
+        let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+        for path in &images {
+            if let (true, Some(mime), Ok(bytes)) = (self.takes_images(), files::image_type(path), fs::read(path).await) {
+                blocks.push(ContentBlock::Image(ImageContent::new(STANDARD.encode(bytes), mime)));
+            }
+            blocks.push(link(path));
+        }
+        blocks.extend(files.iter().filter(|path| !images.contains(path)).map(|path| link(path)));
         self.rpc.request("session/prompt", &PromptRequest::new(session_id, blocks)).await
     }
 

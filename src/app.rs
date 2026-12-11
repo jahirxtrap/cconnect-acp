@@ -22,7 +22,7 @@ use jiff::ZonedDateTime;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
 use unicode_width::UnicodeWidthStr;
-use tokio::time::{Instant as Deadline, interval, sleep_until};
+use tokio::time::{Instant as Deadline, interval, sleep_until, timeout};
 
 use crate::acp::{Agent, Event, Opened, home_relative, session_title};
 use crate::chat::{Chat, Item};
@@ -36,7 +36,7 @@ use crate::registry::{self, Entry, Launch};
 use crate::update;
 use crate::ui::command_search;
 use crate::ui::dialog::{Choice, Dialog};
-use crate::ui::editor::{Editor, named_rule, rule};
+use crate::ui::editor::{Editor, inserts, named_rule, rule};
 use crate::ui::menu::{Menu, Suggestion};
 use crate::ui::screen::{Cursor, Screen, Wipe};
 use crate::ui::scroll::{Clicks, Point, Selection, Unit, Wheel};
@@ -48,6 +48,7 @@ use crate::ui::transcript::{self, View};
 use crate::ui::welcome;
 
 const TICK: Duration = Duration::from_millis(120);
+const PASTE_MIN: usize = 3;
 const EXIT_WINDOW: Duration = Duration::from_secs(2);
 const DRIFT: Duration = Duration::from_millis(50);
 const DRIFT_LINES: usize = 2;
@@ -242,6 +243,7 @@ pub struct App {
     effort_until: Option<Deadline>,
     title: Option<String>,
     name: Option<String>,
+    images: Vec<PathBuf>,
     fresh: bool,
     fixed: Fixed,
     chosen: Chosen,
@@ -316,6 +318,7 @@ pub async fn run(
         effort_until: None,
         title: None,
         name: None,
+        images: Vec::new(),
         fresh: false,
         fixed,
         chosen,
@@ -383,7 +386,15 @@ impl App {
         while !self.quit {
             tokio::select! {
                 event = input.next() => match event {
-                    Some(Ok(event)) => self.on_input(event)?,
+                    Some(Ok(event)) => {
+                        let mut ready = vec![event];
+                        while let Ok(Some(Ok(next))) = timeout(Duration::ZERO, input.next()).await {
+                            ready.push(next);
+                        }
+                        for event in coalesced(ready) {
+                            self.on_input(event)?;
+                        }
+                    }
                     Some(Err(error)) => return Err(error.into()),
                     None => break,
                 },
@@ -837,6 +848,7 @@ impl App {
         self.opened.clear();
         self.title = None;
         self.name = None;
+        self.images.clear();
         self.fresh = false;
         self.session = None;
         self.modes = None;
@@ -1533,13 +1545,27 @@ impl App {
         };
         self.editor.remember(&text);
         let mentioned = files::mentioned(&text, &self.cwd);
+        let images: Vec<PathBuf> =
+            self.images.iter().enumerate().filter(|(index, _)| text.contains(&image_mark(index + 1))).map(|(_, path)| path.clone()).collect();
         self.chat.push(Item::User(text.clone()));
         self.turn = Some(Turn { started: Instant::now(), verb: random(VERBS.len()) });
         self.repin();
         self.send_task(async move {
-            let result = agent.prompt(session, text, mentioned).await;
+            let result = agent.prompt(session, text, mentioned, images).await;
             Msg::Turn(result.map(|response| response.stop_reason).map_err(described))
         });
+    }
+
+    fn pasted(&mut self, text: String) -> String {
+        let image = files::pasted(&text, &self.cwd)
+            .filter(|path| files::image_type(path).is_some() && self.agent.as_ref().is_some_and(|agent| agent.takes_images()));
+        match image {
+            Some(path) => {
+                self.images.push(path);
+                image_mark(self.images.len())
+            }
+            None => text,
+        }
     }
 
     fn flush_queue(&mut self) {
@@ -1760,7 +1786,8 @@ impl App {
             Input::Paste(text) if self.dialog.is_none() => match self.form.as_mut().filter(|_| self.panel.is_some()) {
                 Some(form) => form.paste(&text),
                 None => {
-                    self.editor.insert(&text);
+                    let shown = self.pasted(text);
+                    self.editor.insert(&shown);
                     self.refresh_menu();
                 }
             },
@@ -2245,6 +2272,27 @@ impl App {
         }
         self.screen.full(&frame, cursor.map(|(row, column)| (viewport + row, column)))
     }
+}
+
+fn coalesced(events: Vec<Input>) -> Vec<Input> {
+    let typed = |event: &Input| match event {
+        Input::Key(key) => match key.code {
+            KeyCode::Char(character) if inserts(key) => Some(character),
+            KeyCode::Enter if key.modifiers.is_empty() => Some('\n'),
+            _ => None,
+        },
+        _ => None,
+    };
+    let pressed = events.iter().filter(|event| !matches!(event, Input::Key(key) if key.kind == KeyEventKind::Release));
+    let text: Option<String> = pressed.map(typed).collect();
+    match text {
+        Some(text) if text.chars().filter(|character| *character != '\n').count() >= PASTE_MIN => vec![Input::Paste(text)],
+        _ => events,
+    }
+}
+
+fn image_mark(number: usize) -> String {
+    format!("[Image #{number}]")
 }
 
 fn grouped(number: u64) -> String {

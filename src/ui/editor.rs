@@ -61,7 +61,7 @@ impl Editor {
             KeyCode::Char('w') if control && !alt => self.delete_word(),
             KeyCode::Char('b') if alt && !control => self.word_left(),
             KeyCode::Char('f') if alt && !control => self.word_right(),
-            KeyCode::Char(character) if !control || alt => self.insert(character.encode_utf8(&mut [0; 4])),
+            KeyCode::Char(character) if inserts(&key) => self.insert(character.encode_utf8(&mut [0; 4])),
             KeyCode::Backspace if control || alt => self.delete_word(),
             KeyCode::Backspace => self.backspace(),
             KeyCode::Delete => self.delete(),
@@ -272,6 +272,10 @@ impl Editor {
 
 fn offset_at(line: &str, column: usize) -> usize {
     line.char_indices().nth(column).map_or(line.len(), |(offset, _)| offset)
+}
+
+pub fn inserts(key: &KeyEvent) -> bool {
+    !key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT)
 }
 
 pub fn rule(width: usize, role: Option<Role>) -> Line {
