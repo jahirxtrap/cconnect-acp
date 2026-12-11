@@ -1,1 +1,1 @@
-- Tool output an agent sends as Markdown (a `text/markdown` resource) renders as Markdown, with clickable link names and tables, and is never folded into a summary line
+- Markdown tool output shows under its folded group line, as Claude Code draws it, instead of breaking the call out of the group
