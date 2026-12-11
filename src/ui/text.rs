@@ -242,7 +242,7 @@ pub fn file_url(path: &Path) -> String {
     format!("file://{encoded}")
 }
 
-pub fn web_links(text: &str, style: Style, link_style: Style) -> Vec<Span> {
+pub fn web_links(text: &str, style: Style) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut rest = text;
     while let Some(start) = ["https://", "http://"].iter().filter_map(|scheme| rest.find(scheme)).min() {
@@ -252,7 +252,7 @@ pub fn web_links(text: &str, style: Style, link_style: Style) -> Vec<Span> {
         if start > 0 {
             spans.push(Span::new(&rest[..start], style));
         }
-        spans.push(Span::new(url, link_style).linked(Some(url.to_owned())));
+        spans.push(Span::new(url, style).linked(Some(url.to_owned())));
         rest = &rest[start + url.len()..];
     }
     if !rest.is_empty() {

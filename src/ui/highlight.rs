@@ -1,15 +1,35 @@
+use std::path::Path;
+
 use super::style::{Role, Style};
 use super::text::Span;
 
 const KEYWORDS: &[&str] = &[
-    "abstract", "and", "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "def", "default",
-    "defer", "del", "do", "elif", "else", "enum", "except", "export", "extends", "extern", "false", "finally", "fn", "for",
-    "from", "func", "function", "go", "if", "impl", "implements", "import", "in", "interface", "is", "lambda", "let", "loop",
-    "match", "mod", "module", "mut", "new", "nil", "None", "not", "null", "or", "package", "pass", "private", "protected",
-    "pub", "public", "raise", "ref", "return", "self", "Self", "static", "struct", "super", "switch", "this", "throw",
-    "throws", "trait", "True", "False", "true", "try", "type", "typeof", "undefined", "use", "val", "var", "void", "where",
-    "while", "with", "yield",
+    "abstract", "and", "as", "async", "await", "break", "case", "catch", "continue", "default", "defer", "del", "do",
+    "elif", "else", "except", "export", "extends", "extern", "finally", "for", "from", "go", "if", "implements", "import",
+    "in", "is", "lambda", "loop", "match", "mod", "mut", "new", "not", "or", "package", "pass", "private", "protected", "pub",
+    "public", "raise", "ref", "return", "static", "super", "switch", "throw", "throws", "try", "typeof", "use", "val",
+    "void", "where", "while", "with", "yield",
 ];
+
+const STORAGE: &[&str] = &[
+    "const", "let", "var", "function", "class", "type", "interface", "enum", "namespace", "module", "def", "fn", "func",
+    "struct", "trait", "impl",
+];
+
+const LITERALS: &[&str] = &["true", "false", "null", "nil", "None", "True", "False", "undefined", "NaN"];
+
+const KEYED: &[&str] = &["json", "jsonc", "json5"];
+
+const CODE: &[&str] = &[
+    "bash", "c", "cc", "cjs", "cpp", "cs", "css", "dart", "ex", "exs", "go", "gradle", "h", "hpp", "hs", "java", "js", "json",
+    "jsonc", "json5", "jsx", "kt", "kts", "lua", "mjs", "php", "pl", "ps1", "psm1", "py", "r", "rb", "rs", "scala", "scss",
+    "sh", "sql", "swift", "toml", "ts", "tsx", "yaml", "yml", "zsh",
+];
+
+pub fn code_language(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    CODE.contains(&extension.as_str()).then_some(extension)
+}
 
 const TYPES: &[&str] = &[
     "bool", "boolean", "byte", "bytes", "char", "dict", "double", "f32", "f64", "float", "i8", "i16", "i32", "i64", "i128",
@@ -33,6 +53,7 @@ pub fn highlight(line: &str, language: Option<&str>) -> Vec<Span> {
         Some(name) if DASH_COMMENTS.contains(&name) => "--",
         _ => "//",
     };
+    let keyed = language.as_deref().is_some_and(|name| KEYED.contains(&name));
     let characters: Vec<(usize, char)> = line.char_indices().collect();
     let offset = |index: usize| characters.get(index).map_or(line.len(), |(position, _)| *position);
     let mut spans: Vec<Span> = Vec::new();
@@ -40,17 +61,18 @@ pub fn highlight(line: &str, language: Option<&str>) -> Vec<Span> {
     while index < characters.len() {
         let (start, character) = characters[index];
         if line[start..].starts_with(comment) {
-            push(&mut spans, &line[start..], Some(Role::Inactive));
+            push(&mut spans, &line[start..], Role::Comment);
             break;
         }
         if is_quote(character) {
             let end = string_end(&characters, index);
-            push(&mut spans, &line[start..offset(end)], Some(Role::Literal));
+            let key = keyed && characters[end..].iter().find(|(_, next)| !next.is_whitespace()).is_some_and(|(_, next)| *next == ':');
+            push(&mut spans, &line[start..offset(end)], if key { Role::Attr } else { Role::String });
             index = end;
             continue;
         }
         if !is_word(character) {
-            push(&mut spans, &line[start..offset(index + 1)], None);
+            push(&mut spans, &line[start..offset(index + 1)], Role::Code);
             index += 1;
             continue;
         }
@@ -70,20 +92,24 @@ pub fn highlight(line: &str, language: Option<&str>) -> Vec<Span> {
                 Some(brace) => literal.split_at(brace),
                 None => (literal, ""),
             };
-            push(&mut spans, plain, Some(Role::Literal));
-            push(&mut spans, interpolated, None);
+            push(&mut spans, plain, Role::String);
+            push(&mut spans, interpolated, Role::Code);
             index = finish;
             continue;
         }
         let called = characters[end..].iter().find(|(_, next)| *next != ' ').is_some_and(|(_, next)| *next == '(');
-        let role = if KEYWORDS.contains(&word) {
-            Some(Role::Keyword)
+        let role = if LITERALS.contains(&word) || word.starts_with(|letter: char| letter.is_ascii_digit()) {
+            Role::Literal
+        } else if STORAGE.contains(&word) {
+            Role::Storage
+        } else if KEYWORDS.contains(&word) {
+            Role::Keyword
         } else if TYPES.contains(&word) || word.starts_with(char::is_uppercase) {
-            Some(Role::Type)
-        } else if called && !word.starts_with(|letter: char| letter.is_ascii_digit()) {
-            Some(Role::Function)
+            Role::Type
+        } else if called {
+            Role::Function
         } else {
-            None
+            Role::Code
         };
         push(&mut spans, word, role);
         index = end;
@@ -108,8 +134,8 @@ fn string_end(characters: &[(usize, char)], open: usize) -> usize {
     (index + 1).min(characters.len())
 }
 
-fn push(spans: &mut Vec<Span>, text: &str, role: Option<Role>) {
-    let style = Style { fg: role, ..Style::new() };
+fn push(spans: &mut Vec<Span>, text: &str, role: Role) {
+    let style = Style::new().fg(role);
     match spans.last_mut() {
         Some(last) if last.style == style => last.text.push_str(text),
         _ => spans.push(Span::new(text, style)),

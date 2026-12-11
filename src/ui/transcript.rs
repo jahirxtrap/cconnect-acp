@@ -9,6 +9,7 @@ use agent_client_protocol_schema::v1::{
 use serde_json::Value;
 use similar::{Change, ChangeTag, TextDiff};
 
+use super::highlight::{code_language, highlight};
 use super::markdown;
 use super::style::{BOLD, ERROR, Role, SECONDARY, Style, WARNING};
 use super::text::{Line, Span, file_url, plain, truncate, wrap};
@@ -752,15 +753,23 @@ fn count(number: usize, noun: &str) -> [Span; 2] {
 
 #[derive(Clone, Copy)]
 enum Mark {
-    Written,
     Same,
     Added,
     Removed,
 }
 
+fn written(number: usize, digits: usize, text: &str, language: Option<&str>, width: usize) -> Vec<Line> {
+    let prefix = Span::new(format!(" {number:>digits$} "), SECONDARY);
+    let hang = Span::plain(" ".repeat(prefix.width()));
+    let spans = match language {
+        Some(_) => highlight(text, language),
+        None => vec![Span::new(text, Style::new().fg(Role::Code))],
+    };
+    wrap(&spans, width.saturating_sub(DIFF_MARGIN), &[Span::plain(HANG), prefix], &[Span::plain(HANG), hang])
+}
+
 fn numbered(number: usize, digits: usize, mark: Mark, text: &Marked, width: usize) -> Vec<Line> {
     let (marker, gutter, body, word) = match mark {
-        Mark::Written => ("", Style::new().fg(Role::DiffContext), Style::new().fg(Role::DiffContext), None),
         Mark::Same => (" ", Style::new().fg(Role::DiffContext), Style::new().fg(Role::DiffContext), None),
         Mark::Added => (
             "+",
@@ -821,14 +830,14 @@ fn diff_lines(diff: &Diff, view: &View, start: usize, totals: Option<(usize, usi
     let path = located(&diff.path, view.cwd, view.expanded);
     let Some(old) = diff.old_text.as_deref() else {
         let all: Vec<String> = diff.new_text.lines().map(plain).collect();
-        let mut lines = vec![Line::new(
-            [elbow(), vec![Span::plain("Wrote ")], count(all.len(), "line").into(), vec![Span::plain(" to "), Span::new(path, BOLD)]]
-                .concat(),
-        )];
+        let target = Span::new(path, BOLD).linked(Some(file_url(&view.cwd.join(&diff.path))));
+        let heading = [vec![Span::plain("Wrote ")], count(all.len(), "line").into(), vec![Span::plain(" to "), target]].concat();
+        let mut lines = wrap(&heading, view.width, &elbow(), &[Span::plain(HANG)]);
         let shown = if view.expanded { all.len() } else { all.len().min(FILE_LINES) };
         let digits = shown.to_string().len();
+        let language = code_language(&diff.path);
         for (index, line) in all[..shown].iter().enumerate() {
-            lines.extend(numbered(index + 1, digits, Mark::Written, &whole(line), view.width));
+            lines.extend(written(index + 1, digits, line, language.as_deref(), view.width));
         }
         if shown < all.len() {
             lines.push(Line::new(vec![Span::plain(HANG), Span::new(format!("… +{} lines{}", all.len() - shown, hint(view)), SECONDARY)]));

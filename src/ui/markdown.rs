@@ -109,13 +109,9 @@ impl State {
             Event::Start(Tag::Strong) => self.push_style(Style::bold),
             Event::Start(Tag::Emphasis) => self.push_style(Style::italic),
             Event::Start(Tag::Strikethrough) => self.push_style(Style::strike),
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                self.links.push(dest_url.to_string());
-                self.push_style(|style| Style { fg: Some(Role::Link), ..style });
-            }
+            Event::Start(Tag::Link { dest_url, .. }) => self.links.push(dest_url.to_string()),
             Event::End(TagEnd::Link) => {
                 self.links.pop();
-                self.styles.pop();
             }
             Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => {
                 self.styles.pop();
@@ -173,8 +169,7 @@ impl State {
             Event::Text(text) => match self.code.as_mut() {
                 Some(code) => code.push_str(&text),
                 None if self.links.is_empty() => {
-                    let style = self.style();
-                    for span in web_links(&text, style, Style { fg: Some(Role::Link), ..style }) {
+                    for span in web_links(&text, self.style()) {
                         self.push(span);
                     }
                 }
