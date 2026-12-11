@@ -36,7 +36,8 @@ use crate::registry::{self, Entry, Launch};
 use crate::update;
 use crate::ui::command_search;
 use crate::ui::dialog::{Choice, Dialog};
-use crate::ui::editor::{Editor, inserts, named_rule, rule};
+use crate::history;
+use crate::ui::editor::{Editor, Searched, inserts, prompt_rule, rule};
 use crate::ui::menu::{Menu, Suggestion};
 use crate::ui::screen::{Cursor, Screen, Wipe};
 use crate::ui::scroll::{Clicks, Point, Selection, Unit, Wheel};
@@ -65,6 +66,9 @@ const TITLE_GLYPHS: [&str; 2] = ["◐", "◑"];
 const TITLE_STEP: usize = 960;
 const PLACEHOLDER: &str = "Try \"how does <filepath> work?\"";
 const AGENT_PLACEHOLDER: &str = "Type /agent to install or open an agent";
+const SEARCH_HINT: &str = "ctrl+r to search history";
+const SEARCH_LABEL: &str = "search prompts:";
+const SEARCH_FAILED: &str = "no matching prompt:";
 const NO_AGENT: &str = "No agent open · /agent installs or opens one";
 const COMMANDS: [(&str, &str); 11] = [
     ("/agent", "Open, install, update or remove agents"),
@@ -273,6 +277,11 @@ pub async fn run(
     let auto_updates = config.auto_updates;
     let (tx, rx) = mpsc::unbounded_channel();
     let screen = Screen::enter(theme, fullscreen)?;
+    let resumed = match &open {
+        Open::Resume(id) => Some(id.as_str()),
+        _ => None,
+    };
+    let earlier = history::load(&cwd, resumed);
     let mut app = App {
         tx,
         cwd_label: home_relative(&cwd),
@@ -284,7 +293,7 @@ pub async fn run(
         session: None,
         open,
         chat: Chat::default(),
-        editor: Editor::default(),
+        editor: Editor::with_history(earlier),
         menu: None,
         dialog: None,
         waiting: VecDeque::new(),
@@ -1538,6 +1547,7 @@ impl App {
         if trimmed.is_empty() {
             return;
         }
+        history::append(&self.cwd, self.session.as_ref().map(|id| id.0.as_ref()), &text);
         let (word, argument) = trimmed.split_once(char::is_whitespace).map_or((trimmed, ""), |(word, rest)| (word, rest.trim()));
         let local = self.local_commands().into_iter().find(|(name, _)| *name == word && (argument.is_empty() || ARGUMENT_COMMANDS.contains(name)));
         if let Some((name, _)) = local {
@@ -1843,6 +1853,13 @@ impl App {
         if self.selection.is_some_and(|selection| selection.focus.is_some()) && self.selection_key(key) {
             return;
         }
+        if self.editor.searching().is_some() {
+            if self.editor.search_key(key) == Searched::Submit {
+                self.submit();
+            }
+            self.refresh_menu();
+            return;
+        }
         if control && !alt && key.code == KeyCode::Char('c') {
             self.interrupt_or_exit();
             return;
@@ -1907,6 +1924,7 @@ impl App {
                 self.reset(Some(Wipe::Screen));
             }
             KeyCode::Char('l') if control => self.reset(Some(Wipe::Screen)),
+            KeyCode::Char('r') if control => self.editor.begin_search(),
             KeyCode::Char('d') if control && self.editor.is_empty() => self.quit = true,
             KeyCode::Home if control && self.screen.fullscreen => self.jump_top(),
             KeyCode::End if control && self.screen.fullscreen => self.repin(),
@@ -2164,9 +2182,14 @@ impl App {
             }
             lines.push(line);
         }
+        let recalled = self.editor.recalled();
+        if recalled.is_some() && self.editor.searching().is_none() {
+            lines.push(Line::new(vec![Span::plain(" ".repeat(width.saturating_sub(SEARCH_HINT.width()))), Span::new(SEARCH_HINT, SECONDARY)]));
+        }
         let top = lines.len();
         let border = self.color.unwrap_or(Role::PromptBorder);
-        lines.push(self.name.as_deref().map_or_else(|| rule(width, Some(border)), |name| named_rule(width, name, self.color)));
+        let label = recalled.map(|(position, total)| format!("History {position}/{total}"));
+        lines.push(prompt_rule(width, self.name.as_deref(), self.color, label.as_deref()));
         let placeholder = match (&self.launch, self.chat.entries.iter().any(|entry| matches!(entry.item, Item::User(_)))) {
             (None, _) => Some(AGENT_PLACEHOLDER),
             (Some(_), false) => Some(PLACEHOLDER),
@@ -2177,11 +2200,16 @@ impl App {
         let command = if word.starts_with('/') && self.known_command(word) { word.chars().count() } else { 0 };
         let hint = typed.strip_suffix(' ').filter(|bare| command > 0 && *bare == word).and_then(|bare| self.argument_hint(bare));
         let (field, (row, column)) = self.editor.lines(width, placeholder, command, hint.as_deref());
-        let cursor = Some((lines.len() + row, column));
+        let mut cursor = Some((lines.len() + row, column));
         let rows = field.len();
         lines.extend(field);
         lines.push(rule(width, Some(border)));
         match &self.menu {
+            _ if let Some((query, failed)) = self.editor.searching() => {
+                let lead = format!("  {} ", if failed { SEARCH_FAILED } else { SEARCH_LABEL });
+                cursor = Some((lines.len(), lead.width() + query.width()));
+                lines.push(Line::new(vec![Span::new(lead, SECONDARY), Span::new(query, SECONDARY)]));
+            }
             Some(menu) if !self.screen.fullscreen => lines.extend(menu.rows(width, height, false).into_iter().map(|(line, _)| line)),
             _ if self.exit_armed.is_some() => {
                 lines.push(Line::new(vec![Span::new("  Press Ctrl-C again to exit", SECONDARY)]));

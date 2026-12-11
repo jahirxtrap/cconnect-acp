@@ -64,6 +64,10 @@ pub fn agents_dir() -> Result<PathBuf> {
     Ok(project().context("no home folder")?.data_local_dir().join("agents"))
 }
 
+pub fn history_file() -> Option<PathBuf> {
+    Some(project()?.data_local_dir().join("history.jsonl"))
+}
+
 pub fn updates_dir() -> Result<PathBuf> {
     Ok(project().context("no home folder")?.data_local_dir().join("updates"))
 }

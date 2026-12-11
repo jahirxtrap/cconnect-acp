@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
 use super::style::{Role, Style};
 use super::text::{Line, Span, truncate};
@@ -7,6 +7,7 @@ use super::text::{Line, Span, truncate};
 const PROMPT: &str = "❯\u{a0}";
 const HANG: &str = "  ";
 const NAME_MARGIN: usize = 6;
+const LABEL_LEAD: usize = 3;
 
 #[derive(Default)]
 pub struct Editor {
@@ -15,9 +16,103 @@ pub struct Editor {
     history: Vec<String>,
     recalled: Option<usize>,
     draft: String,
+    search: Option<Search>,
+}
+
+struct Search {
+    query: String,
+    found: Option<usize>,
+    original: String,
+    failed: bool,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Searched {
+    Stay,
+    Done,
+    Submit,
 }
 
 impl Editor {
+    pub fn with_history(history: Vec<String>) -> Self {
+        Self { history, ..Self::default() }
+    }
+
+    pub fn recalled(&self) -> Option<(usize, usize)> {
+        self.recalled.or(self.search.as_ref().and_then(|search| search.found)).map(|index| (index + 1, self.history.len()))
+    }
+
+    pub fn searching(&self) -> Option<(&str, bool)> {
+        self.search.as_ref().map(|search| (search.query.as_str(), search.failed))
+    }
+
+    pub fn begin_search(&mut self) {
+        if self.search.is_none() {
+            self.search = Some(Search { query: String::new(), found: None, original: self.text.clone(), failed: false });
+        }
+    }
+
+    pub fn search_key(&mut self, key: KeyEvent) -> Searched {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('r') if control => self.seek(true),
+            KeyCode::Char('c') if control => {
+                if let Some(search) = self.search.take() {
+                    self.set(search.original);
+                }
+                return Searched::Done;
+            }
+            KeyCode::Esc | KeyCode::Tab => return self.accept(Searched::Done),
+            KeyCode::Enter => return self.accept(Searched::Submit),
+            KeyCode::Backspace => {
+                if let Some(search) = self.search.as_mut() {
+                    search.query.pop();
+                }
+                self.seek(false);
+            }
+            KeyCode::Char(character) if inserts(&key) => {
+                if let Some(search) = self.search.as_mut() {
+                    search.query.push(character);
+                }
+                self.seek(false);
+            }
+            _ => {}
+        }
+        Searched::Stay
+    }
+
+    fn accept(&mut self, outcome: Searched) -> Searched {
+        self.search = None;
+        self.recalled = None;
+        self.cursor = self.text.len();
+        outcome
+    }
+
+    fn seek(&mut self, older: bool) {
+        let Some(search) = self.search.as_mut() else { return };
+        if search.query.is_empty() {
+            search.found = None;
+            search.failed = false;
+            self.text = search.original.clone();
+            self.cursor = self.text.len();
+            return;
+        }
+        let below = match (older, search.found) {
+            (true, Some(index)) => index,
+            _ => self.history.len(),
+        };
+        let wanted = search.query.to_lowercase();
+        match (0..below).rev().find(|index| self.history[*index].to_lowercase().contains(&wanted)) {
+            Some(index) => {
+                search.found = Some(index);
+                search.failed = false;
+                self.text = self.history[index].clone();
+                self.cursor = self.text.len();
+            }
+            None => search.failed = true,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
@@ -282,10 +377,21 @@ pub fn rule(width: usize, role: Option<Role>) -> Line {
     Line::new(vec![Span::new("─".repeat(width), Style { fg: role, ..Style::new() })])
 }
 
-pub fn named_rule(width: usize, name: &str, color: Option<Role>) -> Line {
-    let label = format!(" {} ", truncate(name, width.saturating_sub(NAME_MARGIN)));
-    let lead = width.saturating_sub(label.width() + 1);
+pub fn prompt_rule(width: usize, name: Option<&str>, color: Option<Role>, label: Option<&str>) -> Line {
     let border = Style::new().fg(color.unwrap_or(Role::PromptBorder));
-    let shown = color.map_or(border, |role| Style::new().fg(Role::InverseText).bg(role));
-    Line::new(vec![Span::new("─".repeat(lead), border), Span::new(label, shown), Span::new("─", border)])
+    let mut spans = Vec::new();
+    if let Some(label) = label {
+        spans.push(Span::new(format!("{} ", "─".repeat(LABEL_LEAD)), border));
+        spans.push(Span::new(format!("{label} "), Style::new().fg(Role::Inactive)));
+    }
+    let used: usize = spans.iter().map(Span::width).sum();
+    let tail = name.map_or_else(Vec::new, |name| {
+        let chip = format!(" {} ", truncate(name, width.saturating_sub(NAME_MARGIN + used)));
+        let shown = color.map_or(border, |role| Style::new().fg(Role::InverseText).bg(role));
+        vec![Span::new(chip, shown), Span::new("─", border)]
+    });
+    let fill = width.saturating_sub(used + tail.iter().map(Span::width).sum::<usize>());
+    spans.push(Span::new("─".repeat(fill), border));
+    spans.extend(tail);
+    Line::new(spans)
 }

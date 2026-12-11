@@ -8,6 +8,7 @@ mod config;
 mod console;
 mod custom;
 mod files;
+mod history;
 mod registry;
 mod rpc;
 mod terminals;
