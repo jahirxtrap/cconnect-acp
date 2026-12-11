@@ -81,6 +81,7 @@ when an update is waiting for the next start, and `cconnect-acp update` does it 
 | `--classic` | Keep the conversation in the terminal's own scrollback, whatever the config says |
 | `--theme <theme>` | One of Claude Code's themes: `dark`, `light`, `dark-daltonized`, `light-daltonized`, `dark-ansi` or `light-ansi` |
 | `-n`, `--name <name>` | A display name for the session it opens, shown in the prompt box and the terminal title, as Claude Code's `--name` |
+| `--color <color>` | The prompt bar color of the session it opens: `red`, `blue`, `green`, `yellow`, `purple`, `orange`, `pink` or `cyan` |
 | `--mode <id>` | Start new sessions in this mode when the agent offers it, as Claude Code's `--permission-mode` |
 | `--option <id>=<value>` | Start new sessions with this option, such as the model, when the agent offers it; repeat it for several |
 
@@ -118,7 +119,8 @@ it alone, the way a program that launches cconnect-acp expects.
 | `/model`, `/effort`, `/mode` | Change the model, the thinking level or the mode, when the agent offers them |
 | `/config` | Claude Code's settings panel: Status, Config with search (verbose output, thinking summaries, copy on select, auto-scroll, updates, theme, renderer and the agent's model, thinking level and mode) and Usage |
 | `/theme` | Pick one of Claude Code's themes |
-| `/tui [default\|fullscreen]` | Switch the renderer without leaving |
+| `/tui [classic\|fullscreen]` | Switch the renderer without leaving |
+| `/color [color\|default]` | Color the prompt bar of this session; with no color it picks one |
 | `/exit` | Exit |
 
 </details>

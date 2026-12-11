@@ -35,6 +35,37 @@ pub enum Role {
     DiffRemovedLine,
     DiffText,
     DiffContext,
+    #[serde(rename = "red_FOR_SUBAGENTS_ONLY")]
+    Red,
+    #[serde(rename = "blue_FOR_SUBAGENTS_ONLY")]
+    Blue,
+    #[serde(rename = "green_FOR_SUBAGENTS_ONLY")]
+    Green,
+    #[serde(rename = "yellow_FOR_SUBAGENTS_ONLY")]
+    Yellow,
+    #[serde(rename = "purple_FOR_SUBAGENTS_ONLY")]
+    Purple,
+    #[serde(rename = "orange_FOR_SUBAGENTS_ONLY")]
+    Orange,
+    #[serde(rename = "pink_FOR_SUBAGENTS_ONLY")]
+    Pink,
+    #[serde(rename = "cyan_FOR_SUBAGENTS_ONLY")]
+    Cyan,
+}
+
+pub const SESSION_COLORS: [(&str, Role); 8] = [
+    ("red", Role::Red),
+    ("blue", Role::Blue),
+    ("green", Role::Green),
+    ("yellow", Role::Yellow),
+    ("purple", Role::Purple),
+    ("orange", Role::Orange),
+    ("pink", Role::Pink),
+    ("cyan", Role::Cyan),
+];
+
+pub fn session_color(name: &str) -> Option<Role> {
+    SESSION_COLORS.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, role)| *role)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, ValueEnum)]

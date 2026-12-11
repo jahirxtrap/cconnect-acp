@@ -282,8 +282,10 @@ pub fn rule(width: usize, role: Option<Role>) -> Line {
     Line::new(vec![Span::new("─".repeat(width), Style { fg: role, ..Style::new() })])
 }
 
-pub fn named_rule(width: usize, name: &str) -> Line {
+pub fn named_rule(width: usize, name: &str, color: Option<Role>) -> Line {
     let label = format!(" {} ", truncate(name, width.saturating_sub(NAME_MARGIN)));
     let lead = width.saturating_sub(label.width() + 1);
-    Line::new(vec![Span::new(format!("{}{label}─", "─".repeat(lead)), Style::new().fg(Role::PromptBorder))])
+    let border = Style::new().fg(color.unwrap_or(Role::PromptBorder));
+    let shown = color.map_or(border, |role| Style::new().fg(Role::InverseText).bg(role));
+    Line::new(vec![Span::new("─".repeat(lead), border), Span::new(label, shown), Span::new("─", border)])
 }

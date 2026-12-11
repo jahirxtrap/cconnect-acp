@@ -42,7 +42,7 @@ use crate::ui::screen::{Cursor, Screen, Wipe};
 use crate::ui::scroll::{Clicks, Point, Selection, Unit, Wheel};
 use crate::ui::settings::{Entry as Setting, Outcome as SettingsOutcome, Page, Settings, Tab as SettingsTab, Value};
 use crate::ui::status::{DONE, Mode, Status, VERBS, notice, spinner};
-use crate::ui::style::{Role, SECONDARY, Style, Theme};
+use crate::ui::style::{Role, SECONDARY, SESSION_COLORS, Style, Theme, session_color};
 use crate::ui::text::{Line, Span, truncate, wrap};
 use crate::ui::transcript::{self, View};
 use crate::ui::welcome;
@@ -66,9 +66,10 @@ const TITLE_STEP: usize = 960;
 const PLACEHOLDER: &str = "Try \"how does <filepath> work?\"";
 const AGENT_PLACEHOLDER: &str = "Type /agent to install or open an agent";
 const NO_AGENT: &str = "No agent open · /agent installs or opens one";
-const COMMANDS: [(&str, &str); 10] = [
+const COMMANDS: [(&str, &str); 11] = [
     ("/agent", "Open, install, update or remove agents"),
     ("/clear", "Start a new session with empty context"),
+    (COLOR, "Set the prompt bar color for this session"),
     ("/config", "Open settings"),
     ("/effort", "Set the model's effort level"),
     ("/exit", "Exit the CLI"),
@@ -79,9 +80,11 @@ const COMMANDS: [(&str, &str); 10] = [
     ("/tui", "Set the terminal UI renderer (classic | fullscreen)"),
 ];
 const TUI: &str = "/tui";
+const COLOR: &str = "/color";
+const DEFAULT_COLOR: &str = "default";
 const RENDERERS: [&str; 2] = ["classic", "fullscreen"];
 const MODEL_HINT: &str = "[model]";
-const ARGUMENT_COMMANDS: [&str; 4] = [TUI, "/model", "/effort", "/mode"];
+const ARGUMENT_COMMANDS: [&str; 5] = [TUI, COLOR, "/model", "/effort", "/mode"];
 const AUTO_UPDATES_LABEL: &str = "Auto-updates";
 const VERBOSE_LABEL: &str = "Verbose output";
 const SHOW_THINKING_LABEL: &str = "Show thinking summaries";
@@ -152,6 +155,7 @@ pub struct Chosen {
     pub mode: Option<String>,
     pub options: Vec<(String, String)>,
     pub name: Option<String>,
+    pub color: Option<String>,
 }
 
 struct Bottom {
@@ -243,6 +247,7 @@ pub struct App {
     effort_until: Option<Deadline>,
     title: Option<String>,
     name: Option<String>,
+    color: Option<Role>,
     images: Vec<PathBuf>,
     fresh: bool,
     fixed: Fixed,
@@ -318,6 +323,7 @@ pub async fn run(
         effort_until: None,
         title: None,
         name: None,
+        color: None,
         images: Vec::new(),
         fresh: false,
         fixed,
@@ -848,6 +854,7 @@ impl App {
         self.opened.clear();
         self.title = None;
         self.name = None;
+        self.color = None;
         self.images.clear();
         self.fresh = false;
         self.session = None;
@@ -1044,6 +1051,7 @@ impl App {
         let Some(agent) = self.agent.clone() else { return };
         self.fresh_chat();
         self.name = self.chosen.name.take();
+        self.color = self.chosen.color.take().as_deref().and_then(session_color);
         let defaults = config::load_defaults(&self.defaults_key());
         self.commands = defaults.commands;
         let Some(id) = resume else {
@@ -1495,6 +1503,24 @@ impl App {
         self.chat.push(Item::Info(message));
     }
 
+    fn set_color(&mut self, wanted: &str) {
+        let wanted = wanted.trim();
+        let message = if wanted.is_empty() {
+            let (name, role) = SESSION_COLORS[random(SESSION_COLORS.len())];
+            self.color = Some(role);
+            format!("Session color set to: {name}")
+        } else if wanted.eq_ignore_ascii_case(DEFAULT_COLOR) {
+            self.color = None;
+            "Session color reset to default".to_owned()
+        } else if let Some(role) = session_color(wanted) {
+            self.color = Some(role);
+            format!("Session color set to: {}", wanted.to_lowercase())
+        } else {
+            format!("\"{wanted}\" isn't an available color. Options: {}", color_names().collect::<Vec<_>>().join(", "))
+        };
+        self.chat.push(Item::Info(message));
+    }
+
     fn dismiss(&mut self) {
         match self.close_dialog() {
             Some((_, Pending::Permission(reply, _))) => {
@@ -1518,6 +1544,7 @@ impl App {
             self.chat.push(Item::User(trimmed.to_owned()));
             match name {
                 TUI => self.set_renderer(&argument.to_lowercase()),
+                COLOR => self.set_color(argument),
                 name if !argument.is_empty() => self.run_with_argument(name, argument),
                 name => self.run_command(name),
             }
@@ -1776,6 +1803,7 @@ impl App {
             "/theme" => self.pick_theme(),
             "/config" => self.show_config(),
             TUI => self.set_renderer(""),
+            COLOR => self.set_color(""),
             _ => self.chat.push(Item::Info(format!("{name} is not available while {} is working", self.agent_name()))),
         }
     }
@@ -1976,7 +2004,7 @@ impl App {
     fn argument_hint(&self, command: &str) -> Option<String> {
         let values = |choices: Vec<Suggestion>| (!choices.is_empty()).then(|| format!("[{}]", choices.iter().map(|item| item.name.as_str()).collect::<Vec<_>>().join("|")));
         match command {
-            TUI => values(self.argument_choices(command)),
+            TUI | COLOR => values(self.argument_choices(command)),
             "/model" => self.option(&SessionConfigOptionCategory::Model).map(|_| MODEL_HINT.to_owned()),
             "/effort" | "/mode" => values(self.argument_choices(command)),
             _ => self.commands.iter().find(|item| format!("/{}", item.name) == command).and_then(|item| match &item.input {
@@ -1995,6 +2023,7 @@ impl App {
         };
         match command {
             TUI => RENDERERS.iter().map(|name| Suggestion { name: (*name).to_owned(), description: String::new() }).collect(),
+            COLOR => color_names().map(|name| Suggestion { name: name.to_owned(), description: String::new() }).collect(),
             "/model" => option_choices(&SessionConfigOptionCategory::Model).collect(),
             "/effort" => option_choices(&SessionConfigOptionCategory::ThoughtLevel).collect(),
             "/mode" => match &self.modes {
@@ -2134,7 +2163,8 @@ impl App {
             lines.push(line);
         }
         let top = lines.len();
-        lines.push(self.name.as_deref().map_or_else(|| rule(width, Some(Role::PromptBorder)), |name| named_rule(width, name)));
+        let border = self.color.unwrap_or(Role::PromptBorder);
+        lines.push(self.name.as_deref().map_or_else(|| rule(width, Some(border)), |name| named_rule(width, name, self.color)));
         let placeholder = match (&self.launch, self.chat.entries.iter().any(|entry| matches!(entry.item, Item::User(_)))) {
             (None, _) => Some(AGENT_PLACEHOLDER),
             (Some(_), false) => Some(PLACEHOLDER),
@@ -2148,7 +2178,7 @@ impl App {
         let cursor = Some((lines.len() + row, column));
         let rows = field.len();
         lines.extend(field);
-        lines.push(rule(width, Some(Role::PromptBorder)));
+        lines.push(rule(width, Some(border)));
         match &self.menu {
             Some(menu) if !self.screen.fullscreen => lines.extend(menu.rows(width, height, false).into_iter().map(|(line, _)| line)),
             _ if self.exit_armed.is_some() => {
@@ -2289,6 +2319,10 @@ fn coalesced(events: Vec<Input>) -> Vec<Input> {
         Some(text) if text.chars().filter(|character| *character != '\n').count() >= PASTE_MIN => vec![Input::Paste(text)],
         _ => events,
     }
+}
+
+fn color_names() -> impl Iterator<Item = &'static str> {
+    SESSION_COLORS.iter().map(|(name, _)| *name).chain([DEFAULT_COLOR])
 }
 
 fn image_mark(number: usize) -> String {

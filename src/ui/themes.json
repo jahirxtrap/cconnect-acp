@@ -27,13 +27,21 @@
     "diffAddedLine": "rgb(2,40,0)",
     "diffRemovedLine": "rgb(61,1,0)",
     "diffText": "rgb(248,248,242)",
-    "diffContext": null
+    "diffContext": null,
+    "red_FOR_SUBAGENTS_ONLY": "rgb(220,38,38)",
+    "blue_FOR_SUBAGENTS_ONLY": "rgb(106,155,204)",
+    "green_FOR_SUBAGENTS_ONLY": "rgb(22,163,74)",
+    "yellow_FOR_SUBAGENTS_ONLY": "rgb(202,138,4)",
+    "purple_FOR_SUBAGENTS_ONLY": "rgb(130,125,189)",
+    "orange_FOR_SUBAGENTS_ONLY": "rgb(217,119,87)",
+    "pink_FOR_SUBAGENTS_ONLY": "rgb(196,102,134)",
+    "cyan_FOR_SUBAGENTS_ONLY": "rgb(8,145,178)"
   },
   "light": {
     "text": "rgb(0,0,0)",
     "inactive": "rgb(102,102,102)",
     "subtle": "rgb(175,175,175)",
-    "promptBorder": "rgb(153,153,153)",
+    "promptBorder": "rgb(138,138,138)",
     "claude": "rgb(215,119,87)",
     "success": "rgb(44,122,57)",
     "error": "rgb(171,43,63)",
@@ -57,7 +65,15 @@
     "diffAddedLine": "rgb(220,255,220)",
     "diffRemovedLine": "rgb(255,220,220)",
     "diffText": "rgb(51,51,51)",
-    "diffContext": null
+    "diffContext": null,
+    "red_FOR_SUBAGENTS_ONLY": "rgb(220,38,38)",
+    "blue_FOR_SUBAGENTS_ONLY": "rgb(106,155,204)",
+    "green_FOR_SUBAGENTS_ONLY": "rgb(22,163,74)",
+    "yellow_FOR_SUBAGENTS_ONLY": "rgb(202,138,4)",
+    "purple_FOR_SUBAGENTS_ONLY": "rgb(130,125,189)",
+    "orange_FOR_SUBAGENTS_ONLY": "rgb(217,119,87)",
+    "pink_FOR_SUBAGENTS_ONLY": "rgb(196,102,134)",
+    "cyan_FOR_SUBAGENTS_ONLY": "rgb(8,145,178)"
   },
   "dark-daltonized": {
     "text": "rgb(255,255,255)",
@@ -87,13 +103,21 @@
     "diffAddedLine": "rgb(0,27,41)",
     "diffRemovedLine": "rgb(61,1,0)",
     "diffText": "rgb(248,248,242)",
-    "diffContext": null
+    "diffContext": null,
+    "red_FOR_SUBAGENTS_ONLY": "rgb(255,102,102)",
+    "blue_FOR_SUBAGENTS_ONLY": "rgb(102,178,255)",
+    "green_FOR_SUBAGENTS_ONLY": "rgb(102,255,102)",
+    "yellow_FOR_SUBAGENTS_ONLY": "rgb(255,255,102)",
+    "purple_FOR_SUBAGENTS_ONLY": "rgb(178,102,255)",
+    "orange_FOR_SUBAGENTS_ONLY": "rgb(255,178,102)",
+    "pink_FOR_SUBAGENTS_ONLY": "rgb(255,153,204)",
+    "cyan_FOR_SUBAGENTS_ONLY": "rgb(102,204,204)"
   },
   "light-daltonized": {
     "text": "rgb(0,0,0)",
     "inactive": "rgb(102,102,102)",
     "subtle": "rgb(175,175,175)",
-    "promptBorder": "rgb(153,153,153)",
+    "promptBorder": "rgb(138,138,138)",
     "claude": "rgb(255,153,51)",
     "success": "rgb(0,102,153)",
     "error": "rgb(204,0,0)",
@@ -117,7 +141,15 @@
     "diffAddedLine": "rgb(219,237,255)",
     "diffRemovedLine": "rgb(255,220,220)",
     "diffText": "rgb(51,51,51)",
-    "diffContext": null
+    "diffContext": null,
+    "red_FOR_SUBAGENTS_ONLY": "rgb(204,0,0)",
+    "blue_FOR_SUBAGENTS_ONLY": "rgb(0,102,204)",
+    "green_FOR_SUBAGENTS_ONLY": "rgb(0,204,0)",
+    "yellow_FOR_SUBAGENTS_ONLY": "rgb(255,204,0)",
+    "purple_FOR_SUBAGENTS_ONLY": "rgb(128,0,128)",
+    "orange_FOR_SUBAGENTS_ONLY": "rgb(255,128,0)",
+    "pink_FOR_SUBAGENTS_ONLY": "rgb(255,102,178)",
+    "cyan_FOR_SUBAGENTS_ONLY": "rgb(0,178,178)"
   },
   "dark-ansi": {
     "text": "ansi:whiteBright",
@@ -147,13 +179,21 @@
     "diffAddedLine": null,
     "diffRemovedLine": null,
     "diffText": "ansi:white",
-    "diffContext": "ansi:white"
+    "diffContext": "ansi:white",
+    "red_FOR_SUBAGENTS_ONLY": "ansi:redBright",
+    "blue_FOR_SUBAGENTS_ONLY": "ansi:blueBright",
+    "green_FOR_SUBAGENTS_ONLY": "ansi:greenBright",
+    "yellow_FOR_SUBAGENTS_ONLY": "ansi:yellowBright",
+    "purple_FOR_SUBAGENTS_ONLY": "ansi:magentaBright",
+    "orange_FOR_SUBAGENTS_ONLY": "ansi:redBright",
+    "pink_FOR_SUBAGENTS_ONLY": "ansi:magentaBright",
+    "cyan_FOR_SUBAGENTS_ONLY": "ansi:cyanBright"
   },
   "light-ansi": {
     "text": "ansi:black",
     "inactive": "ansi:blackBright",
     "subtle": "ansi:blackBright",
-    "promptBorder": "ansi:white",
+    "promptBorder": null,
     "claude": "ansi:redBright",
     "success": "ansi:green",
     "error": "ansi:red",
@@ -177,6 +217,14 @@
     "diffAddedLine": null,
     "diffRemovedLine": null,
     "diffText": "ansi:black",
-    "diffContext": "ansi:black"
+    "diffContext": "ansi:black",
+    "red_FOR_SUBAGENTS_ONLY": "ansi:red",
+    "blue_FOR_SUBAGENTS_ONLY": "ansi:blue",
+    "green_FOR_SUBAGENTS_ONLY": "ansi:green",
+    "yellow_FOR_SUBAGENTS_ONLY": "ansi:yellow",
+    "purple_FOR_SUBAGENTS_ONLY": "ansi:magenta",
+    "orange_FOR_SUBAGENTS_ONLY": "ansi:redBright",
+    "pink_FOR_SUBAGENTS_ONLY": "ansi:magentaBright",
+    "cyan_FOR_SUBAGENTS_ONLY": "ansi:cyan"
   }
 }
