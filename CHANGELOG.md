@@ -1,6 +1,2 @@
-- Tool calls fold into one line as in Claude Code, thinking included: reads, searches and listings, plus every shell command in fullscreen and only the read-only ones in the classic view, with failures counted and MCP calls named by server
-- A running group reads like Claude Code's, with the command or the thinking under it
-- Tool rows use Claude Code's names, arguments and results: Update, Search, Web Search, Fetch, MCP tools, `Read N lines`, `Found N files`, `Done` for a silent command, and errors without code fences
-- Agents launched together show as one tree, a finished foreground agent shows its tool uses, tokens and time, and the calls made inside an agent stay out of the conversation
-- Diffs start at the file's real line and highlight the changed words in every theme
-- A pasted message shows without its paste markers, and two agent messages in a row no longer run together
+- `/theme` and `/tui` are left out of the command menu and `/config` when the session was launched with them fixed, as `/agent` already was
+- Opening a session shows "Loading session" only until its history arrives
