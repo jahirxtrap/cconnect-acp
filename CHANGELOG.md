@@ -1,2 +1,1 @@
-- `/theme` and `/tui` are left out of the command menu and `/config` when the session was launched with them fixed, as `/agent` already was
-- Opening a session shows "Loading session" only until its history arrives
+- Tool output an agent sends as Markdown (a `text/markdown` resource) renders as Markdown, with clickable link names and tables, and is never folded into a summary line
