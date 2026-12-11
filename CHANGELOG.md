@@ -1,1 +1,4 @@
-- Markdown tool output shows under its folded group line, as Claude Code draws it, instead of breaking the call out of the group
+- Links show in the text's own color, underlined, as Claude Code draws them
+- Code is highlighted with Claude Code's colors: Monokai Extended in the dark themes, GitHub in the light ones and the terminal's palette in the ANSI ones, with numbers, strings, comments and JSON keys each in their color
+- A written file shows its code highlighted with dim line numbers, and "Wrote N lines to" wraps its path, which opens the file
+- Up and Down go through the last 100 prompts sent in the folder, kept across sessions and shown as "History N/M", and Ctrl+R searches them
