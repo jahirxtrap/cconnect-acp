@@ -252,7 +252,7 @@ enum Fold {
 }
 
 fn fold(call: &ToolCall, view: &View) -> Option<Fold> {
-    if diffs(call).next().is_some() || markdown_output(call).is_some() {
+    if diffs(call).next().is_some() {
         return None;
     }
     if let Some(server) = call.name.as_deref().and_then(mcp_server) {
@@ -1040,6 +1040,9 @@ fn group(members: &[&Item], view: &View) -> Vec<Line> {
     let musing = pondering.and_then(|thought| thought.text.lines().find(|line| !line.trim().is_empty())).map(|line| truncate(&plain(line.trim()), room));
     if let Some(activity) = musing.or_else(|| current.and_then(|call| activity(call, view.cwd))) {
         lines.extend(wrap(&[Span::new(activity, SECONDARY)], view.width, &elbow(), &[Span::plain(HANG)]));
+    }
+    for source in calls.iter().filter_map(|call| markdown_output(call)) {
+        lines.extend(markdown::render(source.trim(), view.width, &[Span::plain(INDENT)], &[Span::plain(INDENT)]));
     }
     lines
 }
