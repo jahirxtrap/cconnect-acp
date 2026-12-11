@@ -1,12 +1,23 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use agent_client_protocol_schema::v1::{ContentBlock, PlanEntry, PlanEntryStatus, SessionUpdate, ToolCall, ToolCallUpdate};
+use agent_client_protocol_schema::v1::{ContentBlock, ContentChunk, MessageId, Meta, PlanEntry, PlanEntryStatus, SessionUpdate, ToolCall, ToolCallUpdate};
+use serde_json::Value;
 
 pub struct Thought {
     pub text: String,
     started: Option<Instant>,
     pub took: Option<Duration>,
+}
+
+impl Thought {
+    pub fn live(&self) -> bool {
+        self.started.is_some() && self.took.is_none()
+    }
+
+    pub fn lasted(&self) -> Option<Duration> {
+        self.took.or_else(|| self.started.map(|started| started.elapsed()))
+    }
 }
 
 pub enum Item {
@@ -31,6 +42,7 @@ pub struct Chat {
     pub entries: Vec<Entry>,
     pub plan: Vec<PlanEntry>,
     tools: HashMap<String, usize>,
+    message: Option<MessageId>,
 }
 
 impl Chat {
@@ -38,6 +50,7 @@ impl Chat {
         self.entries.clear();
         self.plan.clear();
         self.tools.clear();
+        self.message = None;
     }
 
     pub fn push(&mut self, item: Item) {
@@ -79,16 +92,16 @@ impl Chat {
 
     pub fn apply(&mut self, update: SessionUpdate, replaying: bool) -> bool {
         match update {
-            SessionUpdate::UserMessageChunk(chunk) if replaying => self.append(&chunk.content, Item::User, |item| match item {
+            SessionUpdate::UserMessageChunk(chunk) if replaying => self.append(&chunk, Item::User, |item| match item {
                 Item::User(text) => Some(text),
                 _ => None,
             }),
-            SessionUpdate::AgentMessageChunk(chunk) => self.append(&chunk.content, Item::Agent, |item| match item {
+            SessionUpdate::AgentMessageChunk(chunk) => self.append(&chunk, Item::Agent, |item| match item {
                 Item::Agent(text) => Some(text),
                 _ => None,
             }),
             SessionUpdate::AgentThoughtChunk(chunk) => self.append(
-                &chunk.content,
+                &chunk,
                 |text| Item::Thought(Thought { text, started: (!replaying).then(Instant::now), took: None }),
                 |item| match item {
                     Item::Thought(thought) => Some(&mut thought.text),
@@ -107,9 +120,14 @@ impl Chat {
         true
     }
 
-    fn append(&mut self, content: &ContentBlock, make: impl FnOnce(String) -> Item, text_of: fn(&mut Item) -> Option<&mut String>) {
-        let Some(piece) = content_text(content) else { return };
-        if let Some(entry) = self.entries.last_mut().filter(|entry| !entry.sealed)
+    fn append(&mut self, chunk: &ContentChunk, make: impl FnOnce(String) -> Item, text_of: fn(&mut Item) -> Option<&mut String>) {
+        let Some(piece) = content_text(&chunk.content) else { return };
+        let fresh = chunk.message_id.as_ref().is_some_and(|id| self.message.as_ref() != Some(id));
+        if let Some(id) = &chunk.message_id {
+            self.message = Some(id.clone());
+        }
+        if !fresh
+            && let Some(entry) = self.entries.last_mut().filter(|entry| !entry.sealed)
             && let Some(text) = text_of(&mut entry.item)
         {
             text.push_str(&piece);
@@ -134,8 +152,22 @@ impl Chat {
         let id = update.tool_call_id.0.to_string();
         if let Some(Entry { item: Item::Tool(existing), .. }) = self.tools.get(&id).and_then(|index| self.entries.get_mut(*index)) {
             existing.update(update.fields);
+            merge(&mut existing.meta, update.meta);
         } else if let Ok(call) = ToolCall::try_from(update) {
             self.tool(call);
+        }
+    }
+}
+
+fn merge(meta: &mut Option<Meta>, update: Option<Meta>) {
+    let Some(update) = update else { return };
+    let existing = meta.get_or_insert_with(Meta::new);
+    for (key, value) in update {
+        match (existing.get_mut(&key), value) {
+            (Some(Value::Object(current)), Value::Object(more)) => current.extend(more),
+            (_, value) => {
+                existing.insert(key, value);
+            }
         }
     }
 }

@@ -33,6 +33,8 @@ pub enum Role {
     DiffRemovedMarker,
     DiffAddedLine,
     DiffRemovedLine,
+    DiffAddedWord,
+    DiffRemovedWord,
     DiffText,
     DiffContext,
     #[serde(rename = "red_FOR_SUBAGENTS_ONLY")]
