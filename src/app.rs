@@ -832,7 +832,8 @@ impl App {
         if self.connecting {
             return Some(format!("Starting {}", self.agent_name()));
         }
-        self.opening.then(|| if self.replaying { "Loading session" } else { "Opening session" }.to_owned())
+        let replayed = self.replaying && !self.chat.entries.is_empty();
+        (self.opening && !replayed).then(|| if self.replaying { "Loading session" } else { "Opening session" }.to_owned())
     }
 
     fn reset(&mut self, wipe: Option<Wipe>) {
