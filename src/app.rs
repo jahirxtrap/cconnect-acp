@@ -1367,10 +1367,6 @@ impl App {
     }
 
     fn pick_theme(&mut self) {
-        if self.fixed.theme {
-            self.chat.push(Item::Info("Cannot change the theme in this session".to_owned()));
-            return;
-        }
         let choices = Theme::ALL.iter().map(|theme| Choice::new(theme.label().to_owned(), None)).collect();
         let current = Theme::ALL.iter().position(|theme| *theme == self.screen.theme);
         self.show(Dialog::pick("Theme", choices, current), Pending::Theme);
@@ -1423,8 +1419,12 @@ impl App {
             entries.push(setting(AUTO_SCROLL, AUTO_SCROLL_LABEL, Value::Toggle(self.auto_scroll)));
         }
         entries.push(setting(AUTO_UPDATES, AUTO_UPDATES_LABEL, Value::Toggle(self.auto_updates)));
-        entries.push(setting(THEME, THEME_LABEL, Value::Pick(self.screen.theme.label().to_owned())));
-        entries.push(setting(FULLSCREEN, RENDERER_LABEL, Value::Pick(self.renderer().to_owned())));
+        if !self.fixed.theme {
+            entries.push(setting(THEME, THEME_LABEL, Value::Pick(self.screen.theme.label().to_owned())));
+        }
+        if !self.fixed.screen {
+            entries.push(setting(FULLSCREEN, RENDERER_LABEL, Value::Pick(self.renderer().to_owned())));
+        }
         if let Some(model) = pick(&SessionConfigOptionCategory::Model) {
             entries.push(setting(MODEL, MODEL_LABEL, Value::Pick(model)));
         }
@@ -1491,7 +1491,6 @@ impl App {
             "" => format!("Current renderer: {}. Usage: /tui <{}>", self.renderer(), RENDERERS.join("|")),
             wanted if !RENDERERS.contains(&wanted) => format!("Unknown renderer \"{wanted}\". Usage: /tui <{}>", RENDERERS.join("|")),
             wanted if wanted == self.renderer() => format!("Already using the {wanted} renderer."),
-            _ if self.fixed.screen => "Cannot switch renderers in this session".to_owned(),
             wanted => {
                 let fullscreen = wanted == RENDERERS[1];
                 if self.screen.switch(fullscreen).is_ok() {
@@ -1760,6 +1759,8 @@ impl App {
                 "/mode" => self.modes.is_some() || self.option(&SessionConfigOptionCategory::Mode).is_some(),
                 "/resume" => self.agent.as_ref().is_some_and(|agent| agent.can_list()),
                 "/agent" => !self.launch.as_ref().is_some_and(|launch| launch.passed),
+                "/theme" => !self.fixed.theme,
+                TUI => !self.fixed.screen,
                 "/clear" => self.agent.is_some(),
                 _ => true,
             })
