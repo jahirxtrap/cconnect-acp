@@ -102,6 +102,20 @@ pub fn file_uri(path: &Path) -> String {
     if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
 }
 
+const AUDIO_TYPES: [(&str, &str); 6] = [
+    ("mp3", "audio/mpeg"),
+    ("wav", "audio/wav"),
+    ("ogg", "audio/ogg"),
+    ("flac", "audio/flac"),
+    ("webm", "audio/webm"),
+    ("m4a", "audio/mp4"),
+];
+
+pub fn audio_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    AUDIO_TYPES.iter().find(|(known, _)| *known == extension).map(|(_, mime)| *mime)
+}
+
 pub fn image_type(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     IMAGE_TYPES.iter().find(|(known, _)| *known == extension).map(|(_, mime)| *mime)

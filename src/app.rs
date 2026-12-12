@@ -73,11 +73,12 @@ const SEARCH_FAILED: &str = "no matching prompt:";
 const NO_AGENT: &str = "No agent open · /agent installs or opens one";
 const LOGIN: &str = "/login";
 const OPTION: &str = "/option";
+const RENAME: &str = "/rename";
 const OPTION_TITLE: &str = "Agent settings";
 const ON: &str = "on";
 const OFF: &str = "off";
 const LOGOUT: &str = "/logout";
-const COMMANDS: [(&str, &str); 14] = [
+const COMMANDS: [(&str, &str); 15] = [
     ("/agent", "Open, install, update or remove agents"),
     ("/clear", "Start a new session with empty context"),
     (COLOR, "Set the prompt bar color for this session"),
@@ -89,6 +90,7 @@ const COMMANDS: [(&str, &str); 14] = [
     ("/mode", MODE_TITLE),
     ("/model", "Switch model"),
     (OPTION, "Change a setting the agent offers"),
+    (RENAME, "Rename the current conversation"),
     ("/resume", "Resume a previous session"),
     ("/theme", "Change the theme"),
     ("/tui", "Set the terminal UI renderer (classic | fullscreen)"),
@@ -135,6 +137,7 @@ enum Msg {
     NeedsLogin(Option<Reopen>),
     SignedIn(Result<(), String>),
     LoggedOut(Result<(), String>),
+    Renamed(Result<(), String>),
     Turn(Result<StopReason, String>),
     Sessions(Result<Vec<SessionInfo>, String>),
     Catalog(Result<Vec<Entry>, String>),
@@ -1258,6 +1261,8 @@ impl App {
                 }
             }
             Msg::SignedIn(Err(error)) => self.chat.push(Item::Failure(format!("Could not sign in: {error}"))),
+            Msg::Renamed(Ok(())) => {}
+            Msg::Renamed(Err(error)) => self.chat.push(Item::Failure(format!("Could not rename the session: {error}"))),
             Msg::LoggedOut(Ok(())) => self.chat.push(Item::Info(format!("Signed out of {}", self.agent_name()))),
             Msg::LoggedOut(Err(error)) => self.chat.push(Item::Failure(format!("Could not sign out: {error}"))),
             Msg::Sessions(Ok(sessions)) if !sessions.is_empty() => {
@@ -1448,7 +1453,12 @@ impl App {
             Pending::Elicit => {
                 if let Some(asked) = self.asking.as_mut() {
                     match asked.answer(&dialog) {
-                        Step::Ask(next) => self.show(*next, Pending::Elicit),
+                        Step::Ask(next) => {
+                            if let Some(queued) = self.dialog.take() {
+                                self.waiting.push_front(queued);
+                            }
+                            self.dialog = Some((*next, Pending::Elicit));
+                        }
                         Step::Done => self.asking = None,
                     }
                 }
@@ -1525,6 +1535,22 @@ impl App {
             Ok(status) => Err(format!("the sign-in ended with {status}")),
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    fn rename(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.chat.push(Item::Info(format!("Usage: {RENAME} <name>")));
+            return;
+        }
+        self.name = Some(name.to_owned());
+        self.chat.push(Item::Info(format!("Session renamed to: {name}")));
+        let (Some(agent), Some(session)) = (self.agent.clone(), self.session.clone()) else { return };
+        if !agent.can_set_title() {
+            return;
+        }
+        let title = name.to_owned();
+        self.send_task(async move { Msg::Renamed(agent.set_title(session, title).await.map_err(described)) });
     }
 
     fn log_out(&mut self) {
@@ -1721,6 +1747,7 @@ impl App {
             match name {
                 TUI => self.set_renderer(&argument.to_lowercase()),
                 COLOR => self.set_color(argument),
+                RENAME => self.rename(argument),
                 name if !argument.is_empty() => self.run_with_argument(name, argument),
                 name => self.run_command(name),
             }

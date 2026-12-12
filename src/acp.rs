@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v1::{
     AgentRequest, AuthCapabilities, CreateElicitationRequest, ElicitationCapabilities, ElicitationFormCapabilities, ElicitationUrlCapabilities, AuthMethod, AuthMethodId, AuthenticateRequest, BooleanConfigOptionCapabilities, ClientSessionCapabilities,
-    CompactionCapabilities, LogoutRequest, NoticeCapabilities, SessionConfigOptionsCapabilities, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAction,
+    CompactionCapabilities, LogoutRequest, SetSessionTitleRequest, NoticeCapabilities, SessionConfigOptionsCapabilities, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAction,
     FileSystemCapabilities, Implementation, InitializeRequest, InitializeResponse, KillTerminalResponse, ListSessionsRequest,
     ListSessionsResponse, LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
-    ImageContent, ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink,
+    AudioContent, ImageContent, ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink,
     RequestPermissionResponse, ResumeSessionRequest, SessionConfigOption, SessionConfigOptionValue, SessionId, SessionInfo,
     SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent,
     WaitForTerminalExitResponse, WriteTextFileRequest, WriteTextFileResponse,
@@ -162,6 +162,18 @@ impl Agent {
         self.rpc.request::<_, Value>("logout", &LogoutRequest::new()).await.map(drop)
     }
 
+    pub fn can_set_title(&self) -> bool {
+        self.info.agent_capabilities.session_capabilities.title.is_some()
+    }
+
+    pub async fn set_title(&self, session_id: SessionId, title: String) -> Result<()> {
+        self.rpc.request::<_, Value>("session/set_title", &SetSessionTitleRequest::new(session_id, title)).await.map(drop)
+    }
+
+    pub fn takes_audio(&self) -> bool {
+        self.info.agent_capabilities.prompt_capabilities.audio
+    }
+
     pub fn takes_images(&self) -> bool {
         self.info.agent_capabilities.prompt_capabilities.image
     }
@@ -202,7 +214,12 @@ impl Agent {
             }
             blocks.push(link(path));
         }
-        blocks.extend(files.iter().filter(|path| !images.contains(path)).map(|path| link(path)));
+        for path in files.iter().filter(|path| !images.contains(path)) {
+            if let (true, Some(mime), Ok(bytes)) = (self.takes_audio(), files::audio_type(path), fs::read(path).await) {
+                blocks.push(ContentBlock::Audio(AudioContent::new(STANDARD.encode(bytes), mime)));
+            }
+            blocks.push(link(path));
+        }
         self.rpc.request("session/prompt", &PromptRequest::new(session_id, blocks)).await
     }
 
