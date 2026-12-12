@@ -19,6 +19,7 @@ const INTERNAL_ERROR: i64 = -32603;
 
 #[derive(Debug, Clone)]
 pub struct RpcError {
+    pub code: i64,
     pub message: String,
 }
 
@@ -80,7 +81,7 @@ impl Rpc {
                 route(message, &answers, &incoming).await;
             }
             for (_, waiter) in answers.lock().await.drain() {
-                let _ = waiter.send(Err(RpcError { message: "the agent stopped".into() }));
+                let _ = waiter.send(Err(RpcError { code: INTERNAL_ERROR, message: "the agent stopped".into() }));
             }
             let _ = incoming.send(Incoming::Closed);
         });
@@ -139,6 +140,7 @@ async fn route(message: Value, pending: &Pending, incoming: &mpsc::UnboundedSend
 fn answer(message: &Value) -> Result<Value, RpcError> {
     match message.get("error") {
         Some(error) => Err(RpcError {
+            code: error.get("code").and_then(Value::as_i64).unwrap_or(INTERNAL_ERROR),
             message: error.get("message").and_then(Value::as_str).unwrap_or("the agent refused").to_owned(),
         }),
         None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),

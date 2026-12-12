@@ -97,6 +97,21 @@ impl Screen {
         Ok(())
     }
 
+    pub fn resume(&mut self) -> Result<()> {
+        enable_raw_mode()?;
+        if self.enhanced {
+            queue!(self.out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+        }
+        queue!(self.out, Hide, EnableBracketedPaste)?;
+        if self.fullscreen {
+            queue!(self.out, EnterAlternateScreen, EnableMouseCapture, Clear(ClearType::All))?;
+        }
+        self.drawn.clear();
+        self.parked = 0;
+        self.out.flush()?;
+        Ok(())
+    }
+
     pub fn title(&mut self, title: &str) {
         let clean: String = title.chars().filter(|character| !character.is_control()).take(TITLE_LIMIT).collect();
         if self.titled.as_deref() != Some(clean.as_str()) {

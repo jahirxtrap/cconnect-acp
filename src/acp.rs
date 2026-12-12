@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v1::{
-    AgentRequest, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAction,
+    AgentRequest, AuthMethod, AuthMethodId, AuthenticateRequest, LogoutRequest, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAction,
     FileSystemCapabilities, Implementation, InitializeRequest, InitializeResponse, KillTerminalResponse, ListSessionsRequest,
     ListSessionsResponse, LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
     ImageContent, ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink,
@@ -22,12 +22,32 @@ use tokio::fs;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::files;
-use crate::rpc::{Incoming, Rpc};
+use crate::rpc::{Incoming, Rpc, RpcError};
 use crate::terminals::Terminals;
 
 pub const PRODUCT: &str = "CConnect ACP";
 pub const CLIENT_NAME: &str = env!("CARGO_PKG_NAME");
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const AUTH_REQUIRED: i64 = -32000;
+const LEGACY_TERMINAL_AUTH: &str = "terminal-auth";
+
+pub fn needs_login(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RpcError>().is_some_and(|error| error.code == AUTH_REQUIRED)
+}
+
+pub struct TerminalLogin {
+    pub command: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+pub fn legacy_terminal_login(method: &AuthMethod) -> Option<TerminalLogin> {
+    let AuthMethod::Agent(method) = method else { return None };
+    let legacy = method.meta.as_ref()?.get(LEGACY_TERMINAL_AUTH)?;
+    let strings = |value: Option<&Value>| value.and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>());
+    let command = legacy.get("command").and_then(Value::as_str)?.to_owned();
+    let env = legacy.get("env").and_then(Value::as_object).map(|env| env.iter().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned()))).collect());
+    Some(TerminalLogin { command: std::iter::once(command).chain(strings(legacy.get("args")).unwrap_or_default()).collect(), env: env.unwrap_or_default() })
+}
 
 pub enum Event {
     Update(SessionId, SessionUpdate),
@@ -115,6 +135,22 @@ impl Agent {
 
     pub fn can_list(&self) -> bool {
         self.info.agent_capabilities.session_capabilities.list.is_some()
+    }
+
+    pub fn sign_ins(&self) -> &[AuthMethod] {
+        &self.info.auth_methods
+    }
+
+    pub fn can_log_out(&self) -> bool {
+        self.info.agent_capabilities.auth.logout.is_some()
+    }
+
+    pub async fn authenticate(&self, method: AuthMethodId) -> Result<()> {
+        self.rpc.request::<_, Value>("authenticate", &AuthenticateRequest::new(method)).await.map(drop)
+    }
+
+    pub async fn logout(&self) -> Result<()> {
+        self.rpc.request::<_, Value>("logout", &LogoutRequest::new()).await.map(drop)
     }
 
     pub fn takes_images(&self) -> bool {

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{
-    AvailableCommand, AvailableCommandInput, PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest, SelectedPermissionOutcome,
+    AuthMethod, AvailableCommand, AvailableCommandInput, PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest, SelectedPermissionOutcome,
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
     SessionConfigSelectOptions, SessionConfigValueId, SessionId, SessionInfo, SessionModeId, SessionModeState, SessionUpdate, StopReason,
     UsageUpdate,
@@ -24,7 +24,7 @@ use tokio::task::spawn_blocking;
 use unicode_width::UnicodeWidthStr;
 use tokio::time::{Instant as Deadline, interval, sleep_until, timeout};
 
-use crate::acp::{Agent, Event, Opened, home_relative, session_title};
+use crate::acp::{self, Agent, Event, Opened, TerminalLogin, home_relative, session_title};
 use crate::chat::{Chat, Item};
 use crate::catalog::{self, ADD, DISCOVER, INSTALLED, Listing, listings};
 use crate::clipboard;
@@ -70,13 +70,17 @@ const SEARCH_HINT: &str = "ctrl+r to search history";
 const SEARCH_LABEL: &str = "search prompts:";
 const SEARCH_FAILED: &str = "no matching prompt:";
 const NO_AGENT: &str = "No agent open · /agent installs or opens one";
-const COMMANDS: [(&str, &str); 11] = [
+const LOGIN: &str = "/login";
+const LOGOUT: &str = "/logout";
+const COMMANDS: [(&str, &str); 13] = [
     ("/agent", "Open, install, update or remove agents"),
     ("/clear", "Start a new session with empty context"),
     (COLOR, "Set the prompt bar color for this session"),
     ("/config", "Open settings"),
     ("/effort", "Set the model's effort level"),
     ("/exit", "Exit the CLI"),
+    (LOGIN, "Sign in to the agent"),
+    (LOGOUT, "Sign out of the agent"),
     ("/mode", MODE_TITLE),
     ("/model", "Switch model"),
     ("/resume", "Resume a previous session"),
@@ -122,6 +126,9 @@ enum Msg {
     Agent(String, Box<Event>),
     Started(Launch, Result<Arc<Agent>, String>),
     Opened(Result<Opened, String>),
+    NeedsLogin(Option<Reopen>),
+    SignedIn(Result<(), String>),
+    LoggedOut(Result<(), String>),
     Turn(Result<StopReason, String>),
     Sessions(Result<Vec<SessionInfo>, String>),
     Catalog(Result<Vec<Entry>, String>),
@@ -138,7 +145,13 @@ enum Pending {
     Session(Vec<SessionId>),
     Mode(Vec<SessionModeId>),
     Option(SessionConfigId, Vec<SessionConfigValueId>),
+    SignIn(Vec<AuthMethod>),
     Theme,
+}
+
+enum Reopen {
+    New,
+    Resume(SessionId),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -183,6 +196,8 @@ struct Turn {
 
 pub struct App {
     tx: mpsc::UnboundedSender<Msg>,
+    reopen: Option<Reopen>,
+    handoff: Option<TerminalLogin>,
     cwd: PathBuf,
     folders: Vec<PathBuf>,
     cwd_label: String,
@@ -286,6 +301,8 @@ pub async fn run(
     let earlier = history::load(&cwd, resumed);
     let mut app = App {
         tx,
+        reopen: None,
+        handoff: None,
         cwd_label: home_relative(&cwd),
         cwd,
         folders,
@@ -402,6 +419,13 @@ impl App {
         let mut tick = interval(TICK);
         self.draw()?;
         while !self.quit {
+            if let Some(login) = self.handoff.take() {
+                drop(input);
+                let outcome = self.hand_over(login);
+                input = EventStream::new();
+                self.on_message(Msg::SignedIn(outcome));
+                self.draw()?;
+            }
             tokio::select! {
                 event = input.next() => match event {
                     Some(Ok(event)) => {
@@ -1080,14 +1104,24 @@ impl App {
         self.replaying = true;
         self.session = Some(id.clone());
         let cwd = self.cwd.clone();
-        self.send_task(async move { Msg::Opened(agent.open_session(id, &cwd).await.map_err(described)) });
+        self.send_task(async move {
+            match agent.open_session(id.clone(), &cwd).await {
+                Err(error) if acp::needs_login(&error) => Msg::NeedsLogin(Some(Reopen::Resume(id))),
+                result => Msg::Opened(result.map_err(described)),
+            }
+        });
     }
 
     fn create_session(&mut self) {
         let Some(agent) = self.agent.clone() else { return };
         self.opening = true;
         let cwd = self.cwd.clone();
-        self.send_task(async move { Msg::Opened(agent.new_session(&cwd).await.map_err(described)) });
+        self.send_task(async move {
+            match agent.new_session(&cwd).await {
+                Err(error) if acp::needs_login(&error) => Msg::NeedsLogin(Some(Reopen::New)),
+                result => Msg::Opened(result.map_err(described)),
+            }
+        });
     }
 
     fn defaults_key(&self) -> String {
@@ -1189,6 +1223,26 @@ impl App {
                 }
             }
             Msg::Turn(result) => self.finish(result),
+            Msg::NeedsLogin(reopen) => {
+                self.opening = false;
+                self.replaying = false;
+                if self.turn.take().is_some() {
+                    self.chat.seal();
+                }
+                self.reopen = reopen;
+                self.pick_sign_in();
+            }
+            Msg::SignedIn(Ok(())) => {
+                self.chat.push(Item::Info(format!("Signed in to {}", self.agent_name())));
+                match self.reopen.take() {
+                    Some(Reopen::Resume(id)) => self.open_session(Some(id)),
+                    Some(Reopen::New) => self.create_session(),
+                    None => self.flush_queue(),
+                }
+            }
+            Msg::SignedIn(Err(error)) => self.chat.push(Item::Failure(format!("Could not sign in: {error}"))),
+            Msg::LoggedOut(Ok(())) => self.chat.push(Item::Info(format!("Signed out of {}", self.agent_name()))),
+            Msg::LoggedOut(Err(error)) => self.chat.push(Item::Failure(format!("Could not sign out: {error}"))),
             Msg::Sessions(Ok(sessions)) if !sessions.is_empty() => {
                 let choices = sessions
                     .iter()
@@ -1364,6 +1418,11 @@ impl App {
                     self.set_option(option, value);
                 }
             }
+            Pending::SignIn(methods) => {
+                if let Some(method) = methods.into_iter().nth(index) {
+                    self.sign_in(method);
+                }
+            }
             Pending::Theme => {
                 if let Some(theme) = Theme::ALL.get(index).copied() {
                     self.screen.theme = theme;
@@ -1373,6 +1432,64 @@ impl App {
             }
         }
         self.refresh_settings();
+    }
+
+    fn pick_sign_in(&mut self) {
+        let methods = self.agent.as_ref().map(|agent| agent.sign_ins().to_vec()).unwrap_or_default();
+        if methods.is_empty() {
+            self.chat.push(Item::Failure(format!("{} asks to sign in but offers no way to do it", self.agent_name())));
+            return;
+        }
+        let choices = methods
+            .iter()
+            .map(|method| match method {
+                AuthMethod::Terminal(method) => Choice::new(method.name.clone(), method.description.clone()),
+                AuthMethod::Agent(method) => Choice::new(method.name.clone(), method.description.clone()),
+                _ => Choice::new(String::new(), None),
+            })
+            .collect();
+        self.show(Dialog::pick(format!("Sign in to {}", self.agent_name()), choices, None), Pending::SignIn(methods));
+    }
+
+    fn sign_in(&mut self, method: AuthMethod) {
+        let Some(agent) = self.agent.clone() else { return };
+        if let Some(login) = acp::legacy_terminal_login(&method) {
+            self.handoff = Some(login);
+            return;
+        }
+        match method {
+            AuthMethod::Terminal(method) => {
+                let Some(launch) = self.launch.as_ref() else { return };
+                let command = launch.command.iter().cloned().chain(method.args).collect();
+                let env = launch.env.iter().cloned().chain(method.env).collect();
+                self.handoff = Some(TerminalLogin { command, env });
+            }
+            AuthMethod::Agent(method) => {
+                self.chat.push(Item::Info(format!("Signing in with {}…", method.name)));
+                self.send_task(async move { Msg::SignedIn(agent.authenticate(method.id).await.map_err(described)) });
+            }
+            _ => self.chat.push(Item::Failure("This way of signing in is not supported".to_owned())),
+        }
+    }
+
+    fn hand_over(&mut self, login: TerminalLogin) -> Result<(), String> {
+        let Some((program, args)) = login.command.split_first() else { return Err("the agent gave no command to sign in".to_owned()) };
+        self.screen.leave().map_err(described)?;
+        println!("Signing in to {}. Follow the steps below; this session comes back when they finish.\n", self.agent_name());
+        let ran = std::process::Command::new(program).args(args).envs(login.env).current_dir(&self.cwd).status();
+        let resumed = self.screen.resume();
+        self.reset(Some(Wipe::Screen));
+        resumed.map_err(described)?;
+        match ran {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("the sign-in ended with {status}")),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn log_out(&mut self) {
+        let Some(agent) = self.agent.clone() else { return };
+        self.send_task(async move { Msg::LoggedOut(agent.logout().await.map_err(described)) });
     }
 
     fn renderer(&self) -> &'static str {
@@ -1592,8 +1709,10 @@ impl App {
         self.turn = Some(Turn { started: Instant::now(), verb: random(VERBS.len()) });
         self.repin();
         self.send_task(async move {
-            let result = agent.prompt(session, text, mentioned, images).await;
-            Msg::Turn(result.map(|response| response.stop_reason).map_err(described))
+            match agent.prompt(session, text, mentioned, images).await {
+                Err(error) if acp::needs_login(&error) => Msg::NeedsLogin(None),
+                result => Msg::Turn(result.map(|response| response.stop_reason).map_err(described)),
+            }
         });
     }
 
@@ -1776,6 +1895,8 @@ impl App {
                 "/theme" => !self.fixed.theme,
                 TUI => !self.fixed.screen,
                 "/clear" => self.agent.is_some(),
+                LOGIN => self.agent.as_ref().is_some_and(|agent| !agent.sign_ins().is_empty()),
+                LOGOUT => self.agent.as_ref().is_some_and(|agent| agent.can_log_out()),
                 _ => true,
             })
             .map(|(name, description)| match (name, self.model_name()) {
@@ -1813,6 +1934,8 @@ impl App {
             "/clear" if self.turn.is_none() => self.open_session(None),
             "/resume" if self.turn.is_none() => self.list_sessions(),
             "/agent" if self.turn.is_none() => self.fetch_catalog(),
+            LOGIN if self.turn.is_none() => self.pick_sign_in(),
+            LOGOUT if self.turn.is_none() => self.log_out(),
             "/model" => self.pick_option(SessionConfigOptionCategory::Model, MODEL_TITLE),
             "/effort" => self.pick_option(SessionConfigOptionCategory::ThoughtLevel, EFFORT_TITLE),
             "/mode" => self.pick_mode(),
