@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v1::{
-    AgentRequest, AuthCapabilities, AuthMethod, AuthMethodId, AuthenticateRequest, BooleanConfigOptionCapabilities, ClientSessionCapabilities,
+    AgentRequest, AuthCapabilities, CreateElicitationRequest, ElicitationCapabilities, ElicitationFormCapabilities, ElicitationUrlCapabilities, AuthMethod, AuthMethodId, AuthenticateRequest, BooleanConfigOptionCapabilities, ClientSessionCapabilities,
     CompactionCapabilities, LogoutRequest, NoticeCapabilities, SessionConfigOptionsCapabilities, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAction,
     FileSystemCapabilities, Implementation, InitializeRequest, InitializeResponse, KillTerminalResponse, ListSessionsRequest,
     ListSessionsResponse, LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
@@ -53,6 +53,7 @@ pub fn legacy_terminal_login(method: &AuthMethod) -> Option<TerminalLogin> {
 pub enum Event {
     Update(SessionId, SessionUpdate),
     Permission(RequestPermissionRequest, oneshot::Sender<RequestPermissionOutcome>),
+    Elicit(CreateElicitationRequest, oneshot::Sender<ElicitationAction>),
     Closed,
 }
 
@@ -132,6 +133,7 @@ impl Agent {
             .fs(FileSystemCapabilities::new().read_text_file(true).write_text_file(true))
             .terminal(true)
             .auth(AuthCapabilities::new().terminal(true))
+            .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()).url(ElicitationUrlCapabilities::new()))
             .session(session);
         let request = InitializeRequest::new(ProtocolVersion::V1)
             .client_capabilities(capabilities)
@@ -279,7 +281,12 @@ async fn answer(rpc: &Rpc, id: Value, method: &str, params: &Value, terminals: &
         AgentRequest::ReleaseTerminalRequest(request) => {
             rpc.respond(id, terminals.kill(&request.terminal_id).map(|()| ReleaseTerminalResponse::default()))
         }
-        AgentRequest::CreateElicitationRequest(_) => rpc.respond(id, Ok(CreateElicitationResponse::new(ElicitationAction::Decline))),
+        AgentRequest::CreateElicitationRequest(request) => {
+            let (reply, action) = oneshot::channel();
+            let _ = events.send(Event::Elicit(request, reply));
+            let action = action.await.unwrap_or(ElicitationAction::Cancel);
+            rpc.respond(id, Ok(CreateElicitationResponse::new(action)))
+        }
         _ => rpc.respond::<Value>(id, Err(anyhow!("{method} is not supported"))),
     };
 }

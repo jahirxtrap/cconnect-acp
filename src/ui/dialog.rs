@@ -1,6 +1,6 @@
 use unicode_width::UnicodeWidthStr;
 
-use super::editor::rule;
+use super::editor::{Editor, rule};
 use super::menu::{more, window};
 use super::style::{Role, SECONDARY, Style};
 use super::text::{Line, Span, truncate, wrap};
@@ -9,6 +9,7 @@ const SELECTED: Style = Style::new().fg(Role::Suggestion);
 const CURRENT: &str = " ✔";
 const VISIBLE: usize = 10;
 const LEAD: usize = 3;
+const FIELD_LEAD: &str = " ❯ ";
 
 pub struct Choice {
     pub label: String,
@@ -29,12 +30,13 @@ pub struct Dialog {
     pub choices: Vec<Choice>,
     pub selected: usize,
     pub current: Option<usize>,
+    pub field: Option<Editor>,
     pub footer: &'static str,
 }
 
 impl Dialog {
     pub fn new(title: impl Into<String>, choices: Vec<Choice>, footer: &'static str) -> Self {
-        Self { title: title.into(), subtitle: None, body: Vec::new(), question: None, choices, selected: 0, current: None, footer }
+        Self { title: title.into(), subtitle: None, body: Vec::new(), question: None, choices, selected: 0, current: None, field: None, footer }
     }
 
     pub fn pick(title: impl Into<String>, choices: Vec<Choice>, current: Option<usize>) -> Self {
@@ -61,7 +63,7 @@ impl Dialog {
         false
     }
 
-    pub fn lines(&self, width: usize, height: usize) -> Vec<Line> {
+    pub fn render(&self, width: usize, height: usize) -> (Vec<Line>, Option<(usize, usize)>) {
         let inner = width.saturating_sub(1).max(1);
         let mut lines = vec![rule(width, Some(Role::Suggestion))];
         lines.extend(wrap(&[Span::new(&self.title, SELECTED.bold())], inner, &[Span::plain(" ")], &[Span::plain(" ")]));
@@ -78,6 +80,15 @@ impl Dialog {
         lines.push(Line::blank());
         if let Some(question) = &self.question {
             lines.push(Line::new(vec![Span::plain(format!(" {question}"))]));
+        }
+        let mut cursor = None;
+        if let Some(editor) = &self.field {
+            let (field, (row, column)) = editor.lines(width.saturating_sub(FIELD_LEAD.width()), None, 0, None);
+            cursor = Some((lines.len() + row, FIELD_LEAD.width() + column));
+            lines.extend(field.into_iter().enumerate().map(|(index, line)| {
+                let lead = if index == 0 { Span::new(FIELD_LEAD, SELECTED) } else { Span::plain(" ".repeat(FIELD_LEAD.width())) };
+                Line::new([vec![lead], line.spans].concat())
+            }));
         }
         let room = height.saturating_sub(lines.len() + 4).clamp(3, VISIBLE);
         let first = window(self.selected, self.choices.len(), room);
@@ -115,6 +126,6 @@ impl Dialog {
         }
         lines.push(Line::blank());
         lines.push(Line::new(vec![Span::new(format!(" {}", self.footer), SECONDARY)]));
-        lines
+        (lines, cursor)
     }
 }

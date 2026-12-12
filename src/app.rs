@@ -30,6 +30,7 @@ use crate::catalog::{self, ADD, DISCOVER, INSTALLED, Listing, listings};
 use crate::clipboard;
 use crate::config::{self, AUTO_SCROLL, AUTO_UPDATES, COPY_ON_SELECT, Config, FULLSCREEN, SHOW_THINKING, THEME, VERBOSE};
 use crate::custom;
+use crate::elicit::{Asked, Step};
 use crate::ui::panel::{Outcome, Panel};
 use crate::files;
 use crate::registry::{self, Entry, Launch};
@@ -152,6 +153,7 @@ enum Pending {
     Option(SessionConfigId, Vec<SessionConfigValueId>),
     SignIn(Vec<AuthMethod>),
     Setting(Vec<SessionConfigId>),
+    Elicit,
     Theme,
 }
 
@@ -204,6 +206,7 @@ pub struct App {
     tx: mpsc::UnboundedSender<Msg>,
     reopen: Option<Reopen>,
     handoff: Option<TerminalLogin>,
+    asking: Option<Asked>,
     cwd: PathBuf,
     folders: Vec<PathBuf>,
     cwd_label: String,
@@ -309,6 +312,7 @@ pub async fn run(
         tx,
         reopen: None,
         handoff: None,
+        asking: None,
         cwd_label: home_relative(&cwd),
         cwd,
         folders,
@@ -1342,6 +1346,16 @@ impl App {
                     let _ = reply.send(RequestPermissionOutcome::Cancelled);
                 }
             }
+            Event::Elicit(request, reply) => {
+                if current
+                    && self.asking.is_none()
+                    && let Some(asked) = Asked::new(request, reply)
+                {
+                    let dialog = asked.dialog();
+                    self.asking = Some(asked);
+                    self.show(dialog, Pending::Elicit);
+                }
+            }
             Event::Closed => {
                 self.agents.remove(&key);
                 if current {
@@ -1429,6 +1443,14 @@ impl App {
             Pending::Option(option, values) => {
                 if let Some(value) = values.into_iter().nth(index) {
                     self.set_option(option, value);
+                }
+            }
+            Pending::Elicit => {
+                if let Some(asked) = self.asking.as_mut() {
+                    match asked.answer(&dialog) {
+                        Step::Ask(next) => self.show(*next, Pending::Elicit),
+                        Step::Done => self.asking = None,
+                    }
                 }
             }
             Pending::Setting(ids) => {
@@ -1676,6 +1698,11 @@ impl App {
                 self.cancel();
             }
             Some((_, Pending::Session(_))) if self.session.is_none() => self.open_session(None),
+            Some((_, Pending::Elicit)) => {
+                if let Some(mut asked) = self.asking.take() {
+                    asked.cancel();
+                }
+            }
             _ => {}
         }
     }
@@ -2006,6 +2033,11 @@ impl App {
     fn on_input(&mut self, event: Input) -> Result<()> {
         match event {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
+            Input::Paste(text) if self.dialog.as_ref().is_some_and(|(dialog, _)| dialog.field.is_some()) => {
+                if let Some(field) = self.dialog.as_mut().and_then(|(dialog, _)| dialog.field.as_mut()) {
+                    field.insert(&text.replace(['\r', '\n'], " "));
+                }
+            }
             Input::Paste(text) if self.dialog.is_none() => match self.form.as_mut().filter(|_| self.panel.is_some()) {
                 Some(form) => form.paste(&text),
                 None => {
@@ -2048,6 +2080,18 @@ impl App {
             return;
         }
         self.exit_armed = None;
+        if let Some((dialog, _)) = self.dialog.as_mut()
+            && let Some(field) = dialog.field.as_mut()
+        {
+            match key.code {
+                KeyCode::Enter => self.choose(),
+                KeyCode::Esc => self.dismiss(),
+                _ => {
+                    field.edit(key);
+                }
+            }
+            return;
+        }
         if let Some((dialog, _)) = self.dialog.as_mut() {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => dialog.up(),
@@ -2337,8 +2381,10 @@ impl App {
             lines.push(Line::blank());
         }
         if let Some((dialog, _)) = &self.dialog {
-            lines.extend(dialog.lines(width, height.saturating_sub(lines.len())));
-            return Bottom { lines, cursor: None, field: None };
+            let (shown, cursor) = dialog.render(width, height.saturating_sub(lines.len()));
+            let cursor = cursor.map(|(row, column)| (lines.len() + row, column));
+            lines.extend(shown);
+            return Bottom { lines, cursor, field: None };
         }
         if let Some(form) = self.form.as_ref().filter(|_| self.panel.is_some()) {
             let (field, cursor) = form.lines(width);

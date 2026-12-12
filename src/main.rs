@@ -7,6 +7,7 @@ mod clipboard;
 mod config;
 mod console;
 mod custom;
+mod elicit;
 mod files;
 mod history;
 mod registry;
