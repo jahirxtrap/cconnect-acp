@@ -1,1 +1,7 @@
-- Diff lines highlight their code in Claude Code's colors, over the added and removed backgrounds and the changed words
+- Agents read and write files only in the session's folder, the folders given with --allow-dir and the files attached to a message
+- /login signs in to an agent, through the agent itself or a terminal it runs, and a session that needs it asks; /logout signs out
+- Agent forms and links ask each field in turn: choices for lists and yes or no, a field for text and numbers
+- /option lists every setting the agent offers, lists and on/off switches alike
+- A compacted conversation shows "Conversation compacted", with its summary in the expanded view
+- Images and audio the agent sends are saved and linked, and audio files mentioned in a message go to agents that take audio
+- /rename names the session, and tells the agent when it takes titles
