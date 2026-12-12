@@ -231,6 +231,12 @@ pub fn user(text: &str, width: usize) -> Vec<Line> {
         .collect()
 }
 
+pub fn queued(text: &str, width: usize) -> Vec<Line> {
+    let mut lines = user(text, width);
+    lines.push(Line::new(vec![Span::new(format!("{ELBOW}Queued · ctrl+x ctrl+s to send now"), SECONDARY)]));
+    lines
+}
+
 fn thought(thought: &Thought, view: &View) -> Vec<Line> {
     if view.expanded {
         return markdown::render(thought.text.trim(), view.width, &[Span::new(THOUGHT_MARK, SECONDARY)], &[Span::plain(INDENT)]);

@@ -45,7 +45,7 @@ use crate::ui::scroll::{Clicks, Point, Selection, Unit, Wheel};
 use crate::ui::settings::{Entry as Setting, Outcome as SettingsOutcome, Page, Settings, Tab as SettingsTab, Value};
 use crate::ui::status::{DONE, Mode, Status, VERBS, notice, spinner};
 use crate::ui::style::{Role, SECONDARY, SESSION_COLORS, Style, Theme, session_color};
-use crate::ui::text::{Line, Span, truncate, wrap};
+use crate::ui::text::{Line, Span, truncate};
 use crate::ui::transcript::{self, View};
 use crate::ui::welcome;
 
@@ -67,6 +67,7 @@ const TITLE_GLYPHS: [&str; 2] = ["◐", "◑"];
 const TITLE_STEP: usize = 960;
 const PLACEHOLDER: &str = "Try \"how does <filepath> work?\"";
 const AGENT_PLACEHOLDER: &str = "Type /agent to install or open an agent";
+const QUEUE_PLACEHOLDER: &str = "Press up to edit queued messages";
 const SEARCH_HINT: &str = "ctrl+r to search history";
 const SEARCH_LABEL: &str = "search prompts:";
 const SEARCH_FAILED: &str = "no matching prompt:";
@@ -225,6 +226,7 @@ pub struct App {
     dialog: Option<(Dialog, Pending)>,
     waiting: VecDeque<(Dialog, Pending)>,
     queue: VecDeque<String>,
+    chord: bool,
     turn: Option<Turn>,
     connecting: bool,
     opening: bool,
@@ -331,6 +333,7 @@ pub async fn run(
         dialog: None,
         waiting: VecDeque::new(),
         queue: VecDeque::new(),
+        chord: false,
         turn: None,
         connecting: false,
         opening: false,
@@ -1840,7 +1843,6 @@ impl App {
         if let (Some(agent), Some(session), Some(_)) = (&self.agent, &self.session, &self.turn) {
             let _ = agent.cancel(session.clone());
         }
-        self.unqueue();
     }
 
     fn unqueue(&mut self) {
@@ -2107,6 +2109,16 @@ impl App {
             return;
         }
         self.exit_armed = None;
+        if std::mem::take(&mut self.chord) && control && key.code == KeyCode::Char('s') {
+            if self.turn.is_some() && !self.queue.is_empty() {
+                self.cancel();
+            }
+            return;
+        }
+        if control && !alt && key.code == KeyCode::Char('x') && !self.queue.is_empty() {
+            self.chord = true;
+            return;
+        }
         if let Some((dialog, _)) = self.dialog.as_mut()
             && let Some(field) = dialog.field.as_mut()
         {
@@ -2396,15 +2408,13 @@ impl App {
 
     fn bottom(&self, width: usize, height: usize) -> Bottom {
         let mut lines = vec![Line::blank()];
+        for queued in &self.queue {
+            lines.extend(transcript::queued(queued, width));
+            lines.push(Line::blank());
+        }
         if let Some(activity) = self.activity().filter(|_| !matches!(self.dialog, Some((_, Pending::Permission(..))))) {
             lines.push(spinner(self.frame, &activity));
             lines.extend(transcript::tasks(&self.chat.plan, width, height));
-            lines.push(Line::blank());
-        }
-        for queued in &self.queue {
-            lines.extend(wrap(&[Span::new(queued.trim(), SECONDARY)], width, &[Span::new("❯ ", SECONDARY)], &[Span::plain("  ")]));
-        }
-        if !self.queue.is_empty() {
             lines.push(Line::blank());
         }
         if let Some((dialog, _)) = &self.dialog {
@@ -2448,6 +2458,7 @@ impl App {
         lines.push(prompt_rule(width, self.name.as_deref(), self.color, label.as_deref()));
         let placeholder = match (&self.launch, self.chat.entries.iter().any(|entry| matches!(entry.item, Item::User(_)))) {
             (None, _) => Some(AGENT_PLACEHOLDER),
+            _ if !self.queue.is_empty() => Some(QUEUE_PLACEHOLDER),
             (Some(_), false) => Some(PLACEHOLDER),
             (Some(_), true) => None,
         };
