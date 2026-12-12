@@ -3,7 +3,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v1::{
-    AgentRequest, AuthMethod, AuthMethodId, AuthenticateRequest, LogoutRequest, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAction,
+    AgentRequest, AuthCapabilities, AuthMethod, AuthMethodId, AuthenticateRequest, BooleanConfigOptionCapabilities, ClientSessionCapabilities,
+    CompactionCapabilities, LogoutRequest, NoticeCapabilities, SessionConfigOptionsCapabilities, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAction,
     FileSystemCapabilities, Implementation, InitializeRequest, InitializeResponse, KillTerminalResponse, ListSessionsRequest,
     ListSessionsResponse, LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
     ImageContent, ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink,
@@ -123,9 +124,15 @@ impl Agent {
         let terminals = Arc::new(Terminals::default());
         let roots = Arc::new(Roots::new(cwd, folders));
         tokio::spawn(serve(rpc.clone(), incoming, terminals.clone(), roots.clone(), events));
+        let session = ClientSessionCapabilities::new()
+            .notices(NoticeCapabilities::new())
+            .compaction(CompactionCapabilities::new())
+            .config_options(SessionConfigOptionsCapabilities::new().boolean(BooleanConfigOptionCapabilities::new()));
         let capabilities = ClientCapabilities::new()
             .fs(FileSystemCapabilities::new().read_text_file(true).write_text_file(true))
-            .terminal(true);
+            .terminal(true)
+            .auth(AuthCapabilities::new().terminal(true))
+            .session(session);
         let request = InitializeRequest::new(ProtocolVersion::V1)
             .client_capabilities(capabilities)
             .client_info(Implementation::new(CLIENT_NAME, CLIENT_VERSION));
@@ -207,6 +214,12 @@ impl Agent {
 
     pub async fn set_option(&self, session_id: SessionId, option: String, value: String) -> Result<Vec<SessionConfigOption>> {
         let request = SetSessionConfigOptionRequest::new(session_id, option, SessionConfigOptionValue::value_id(value));
+        let state: SessionState = self.rpc.request("session/set_config_option", &request).await?;
+        Ok(state.config_options.unwrap_or_default())
+    }
+
+    pub async fn set_flag(&self, session_id: SessionId, option: String, value: bool) -> Result<Vec<SessionConfigOption>> {
+        let request = SetSessionConfigOptionRequest::new(session_id, option, SessionConfigOptionValue::boolean(value));
         let state: SessionState = self.rpc.request("session/set_config_option", &request).await?;
         Ok(state.config_options.unwrap_or_default())
     }
@@ -308,8 +321,7 @@ pub fn absolute(path: PathBuf) -> PathBuf {
 }
 
 fn file_uri(path: &Path) -> String {
-    let text = path.display().to_string().replace('\\', "/");
-    if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
+    files::file_uri(path)
 }
 
 #[cfg(test)]

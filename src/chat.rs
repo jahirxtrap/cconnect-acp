@@ -1,8 +1,13 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use agent_client_protocol_schema::v1::{ContentBlock, ContentChunk, MessageId, Meta, PlanEntry, PlanEntryStatus, SessionUpdate, ToolCall, ToolCallUpdate};
+use agent_client_protocol_schema::MaybeUndefined;
+use agent_client_protocol_schema::v1::{
+    CompactionStatus, ContentBlock, ContentChunk, MessageId, Meta, PlanEntry, PlanEntryStatus, SessionUpdate, ToolCall, ToolCallUpdate,
+};
 use serde_json::Value;
+
+use crate::files;
 
 pub struct Thought {
     pub text: String,
@@ -29,6 +34,7 @@ pub enum Item {
     Interrupted,
     Info(String),
     Failure(String),
+    Compacted(String),
     Done { verb: &'static str, elapsed: Duration, at: String },
 }
 
@@ -42,6 +48,7 @@ pub struct Chat {
     pub entries: Vec<Entry>,
     pub plan: Vec<PlanEntry>,
     tools: HashMap<String, usize>,
+    compactions: HashMap<String, usize>,
     message: Option<MessageId>,
 }
 
@@ -50,6 +57,7 @@ impl Chat {
         self.entries.clear();
         self.plan.clear();
         self.tools.clear();
+        self.compactions.clear();
         self.message = None;
     }
 
@@ -115,9 +123,49 @@ impl Chat {
                 self.plan = if finished { Vec::new() } else { plan.entries };
             }
             SessionUpdate::Notice(notice) => self.notice(notice.title),
+            SessionUpdate::CompactionUpdate(update) => match update.status {
+                CompactionStatus::Completed => {
+                    let summary = match &update.summary {
+                        MaybeUndefined::Value(blocks) => blocks.iter().filter_map(content_text).collect::<Vec<_>>().join(""),
+                        _ => String::new(),
+                    };
+                    let text = self.compacted(update.compaction_id.0.to_string());
+                    if !summary.is_empty() {
+                        *text = summary;
+                    }
+                }
+                CompactionStatus::Failed => {
+                    let error = match update.error {
+                        MaybeUndefined::Value(error) => error,
+                        _ => "the agent could not compact the conversation".to_owned(),
+                    };
+                    self.push(Item::Failure(error));
+                }
+                _ => return false,
+            },
+            SessionUpdate::CompactionSummaryChunk(chunk) => {
+                if let Some(piece) = content_text(&chunk.content) {
+                    self.compacted(chunk.compaction_id.0.to_string()).push_str(&piece);
+                }
+            }
             _ => return false,
         }
         true
+    }
+
+    fn compacted(&mut self, id: String) -> &mut String {
+        let index = match self.compactions.get(&id) {
+            Some(index) => *index,
+            None => {
+                self.push(Item::Compacted(String::new()));
+                self.compactions.insert(id, self.entries.len() - 1);
+                self.entries.len() - 1
+            }
+        };
+        match &mut self.entries[index].item {
+            Item::Compacted(text) => text,
+            _ => unreachable!(),
+        }
     }
 
     fn append(&mut self, chunk: &ContentChunk, make: impl FnOnce(String) -> Item, text_of: fn(&mut Item) -> Option<&mut String>) {
@@ -176,7 +224,12 @@ pub fn content_text(content: &ContentBlock) -> Option<String> {
     match content {
         ContentBlock::Text(text) => Some(text.text.clone()),
         ContentBlock::ResourceLink(link) => Some(format!("@{}", link.name)),
-        ContentBlock::Image(_) => Some("[Image]".to_owned()),
+        ContentBlock::Image(image) => Some(media_link("Image", &image.data, &image.mime_type)),
+        ContentBlock::Audio(audio) => Some(media_link("Audio", &audio.data, &audio.mime_type)),
         _ => None,
     }
+}
+
+fn media_link(label: &str, data: &str, mime: &str) -> String {
+    files::saved_media(data, mime).map_or_else(|| format!("[{label}]"), |path| format!("[{label}]({})", files::file_uri(&path)))
 }

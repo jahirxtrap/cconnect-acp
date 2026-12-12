@@ -71,8 +71,12 @@ const SEARCH_LABEL: &str = "search prompts:";
 const SEARCH_FAILED: &str = "no matching prompt:";
 const NO_AGENT: &str = "No agent open · /agent installs or opens one";
 const LOGIN: &str = "/login";
+const OPTION: &str = "/option";
+const OPTION_TITLE: &str = "Agent settings";
+const ON: &str = "on";
+const OFF: &str = "off";
 const LOGOUT: &str = "/logout";
-const COMMANDS: [(&str, &str); 13] = [
+const COMMANDS: [(&str, &str); 14] = [
     ("/agent", "Open, install, update or remove agents"),
     ("/clear", "Start a new session with empty context"),
     (COLOR, "Set the prompt bar color for this session"),
@@ -83,6 +87,7 @@ const COMMANDS: [(&str, &str); 13] = [
     (LOGOUT, "Sign out of the agent"),
     ("/mode", MODE_TITLE),
     ("/model", "Switch model"),
+    (OPTION, "Change a setting the agent offers"),
     ("/resume", "Resume a previous session"),
     ("/theme", "Change the theme"),
     ("/tui", "Set the terminal UI renderer (classic | fullscreen)"),
@@ -146,6 +151,7 @@ enum Pending {
     Mode(Vec<SessionModeId>),
     Option(SessionConfigId, Vec<SessionConfigValueId>),
     SignIn(Vec<AuthMethod>),
+    Setting(Vec<SessionConfigId>),
     Theme,
 }
 
@@ -1145,6 +1151,13 @@ impl App {
         }
         for (id, value) in self.chosen.options.clone() {
             let Some(option) = self.options.iter().find(|option| option.id.0.as_ref() == id) else { continue };
+            if let SessionConfigKind::Boolean(flag) = &option.kind {
+                let wanted = matches!(value.as_str(), "true" | ON);
+                if flag.current_value != wanted {
+                    self.set_flag(option.id.clone(), wanted);
+                }
+                continue;
+            }
             let offered = choices(option).iter().any(|choice| choice.value.0.as_ref() == value);
             let differs = current(option).is_none_or(|(_, choice, _)| choice.value.0.as_ref() != value);
             if offered && differs {
@@ -1416,6 +1429,11 @@ impl App {
             Pending::Option(option, values) => {
                 if let Some(value) = values.into_iter().nth(index) {
                     self.set_option(option, value);
+                }
+            }
+            Pending::Setting(ids) => {
+                if let Some(id) = ids.into_iter().nth(index) {
+                    self.change_option(id);
                 }
             }
             Pending::SignIn(methods) => {
@@ -1795,6 +1813,35 @@ impl App {
             self.chat.push(Item::Info(format!("{} has no such setting", self.agent_name())));
             return;
         };
+        self.pick_values(option.id.clone(), title);
+    }
+
+    fn pick_setting(&mut self) {
+        let shown = self.options.iter().map(|option| Choice::new(option.name.clone(), Some(setting_value(option)))).collect();
+        let ids = self.options.iter().map(|option| option.id.clone()).collect();
+        self.show(Dialog::pick(OPTION_TITLE, shown, None), Pending::Setting(ids));
+    }
+
+    fn change_option(&mut self, id: SessionConfigId) {
+        let Some(option) = self.options.iter().find(|option| option.id == id) else { return };
+        match &option.kind {
+            SessionConfigKind::Boolean(flag) => self.set_flag(id, !flag.current_value),
+            SessionConfigKind::Select(_) => self.pick_values(id, &option.name.clone()),
+            _ => {}
+        }
+    }
+
+    fn set_flag(&mut self, option: SessionConfigId, value: bool) {
+        let Some(found) = self.options.iter_mut().find(|known| known.id == option) else { return };
+        if let SessionConfigKind::Boolean(flag) = &mut found.kind {
+            flag.current_value = value;
+        }
+        let (Some(agent), Some(session)) = (self.agent.clone(), self.session.clone()) else { return };
+        self.send_task(async move { Msg::Options(agent.set_flag(session, option.0.to_string(), value).await.map_err(described)) });
+    }
+
+    fn pick_values(&mut self, id: SessionConfigId, title: &str) {
+        let Some(option) = self.options.iter().find(|option| option.id == id) else { return };
         let listed = choices(option);
         let selected = current(option).map(|(index, _, _)| index);
         let shown = listed.iter().map(|choice| Choice::new(choice.name.clone(), choice.description.clone())).collect();
@@ -1839,6 +1886,13 @@ impl App {
             self.set_mode(wanted);
         }
         for option in options {
+            if let SessionConfigKind::Boolean(wanted) = &option.kind {
+                let differs = self.options.iter().any(|known| known.id == option.id && matches!(&known.kind, SessionConfigKind::Boolean(flag) if flag.current_value != wanted.current_value));
+                if differs {
+                    self.set_flag(option.id, wanted.current_value);
+                }
+                continue;
+            }
             let SessionConfigKind::Select(wanted) = option.kind else { continue };
             let Some(current) = self.options.iter().find(|known| known.id == option.id) else { continue };
             let offered = choices(current).iter().any(|choice| choice.value == wanted.current_value);
@@ -1895,6 +1949,7 @@ impl App {
                 "/theme" => !self.fixed.theme,
                 TUI => !self.fixed.screen,
                 "/clear" => self.agent.is_some(),
+                OPTION => !self.options.is_empty(),
                 LOGIN => self.agent.as_ref().is_some_and(|agent| !agent.sign_ins().is_empty()),
                 LOGOUT => self.agent.as_ref().is_some_and(|agent| agent.can_log_out()),
                 _ => true,
@@ -1939,6 +1994,7 @@ impl App {
             "/model" => self.pick_option(SessionConfigOptionCategory::Model, MODEL_TITLE),
             "/effort" => self.pick_option(SessionConfigOptionCategory::ThoughtLevel, EFFORT_TITLE),
             "/mode" => self.pick_mode(),
+            OPTION => self.pick_setting(),
             "/theme" => self.pick_theme(),
             "/config" => self.show_config(),
             TUI => self.set_renderer(""),
@@ -2541,6 +2597,13 @@ fn current(option: &SessionConfigOption) -> Option<(usize, &SessionConfigSelectO
     let listed = choices(option);
     let index = listed.iter().position(|choice| choice.value == select.current_value)?;
     Some((index, listed[index], listed.len()))
+}
+
+fn setting_value(option: &SessionConfigOption) -> String {
+    match &option.kind {
+        SessionConfigKind::Boolean(flag) => (if flag.current_value { ON } else { OFF }).to_owned(),
+        _ => current(option).map(|(_, choice, _)| choice.name.clone()).unwrap_or_default(),
+    }
 }
 
 fn described(error: anyhow::Error) -> String {

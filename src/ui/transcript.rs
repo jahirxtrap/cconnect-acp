@@ -18,6 +18,8 @@ use crate::chat::{Entry, Item, Thought, content_text};
 use crate::terminals::Terminals;
 
 pub const INDENT: &str = "  ";
+const COMPACTED: &str = "✻ Conversation compacted";
+const COMPACTED_FOLDED: &str = "✻ Conversation compacted (ctrl+o for history)";
 const BULLET: &str = "● ";
 const ELBOW: &str = "  ⎿ \u{a0}";
 const HANG: &str = "     ";
@@ -206,6 +208,13 @@ fn item(entry: &Entry, view: &View) -> Vec<Line> {
         }
         Item::Info(text) => wrap(&[Span::new(plain(text), SECONDARY)], width, &elbow(), &[Span::plain(HANG)]),
         Item::Failure(text) => output(&plain(text), true, view),
+        Item::Compacted(summary) => {
+            let mut lines = vec![Line::new(vec![Span::new(if view.expanded { COMPACTED } else { COMPACTED_FOLDED }, SECONDARY)])];
+            if view.expanded && !summary.trim().is_empty() {
+                lines.extend(markdown::render(summary.trim(), view.width, &[Span::plain(INDENT)], &[Span::plain(INDENT)]));
+            }
+            lines
+        }
         Item::Done { verb, elapsed, at } => {
             vec![Line::new(vec![Span::new(format!("✻ {verb} for {} · done {at}", duration(*elapsed)), SECONDARY)])]
         }

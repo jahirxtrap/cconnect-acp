@@ -56,6 +56,10 @@ const fn enabled() -> bool {
     true
 }
 
+pub fn media_dir() -> Option<PathBuf> {
+    Some(project()?.data_local_dir().join("media"))
+}
+
 fn project() -> Option<ProjectDirs> {
     ProjectDirs::from("dev", "CConnect", "cconnect-acp")
 }

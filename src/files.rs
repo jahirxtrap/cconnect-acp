@@ -1,6 +1,11 @@
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use ignore::WalkBuilder;
+use sha2::{Digest, Sha256};
+
+use crate::config;
 
 const LIMIT: usize = 20_000;
 const SHOWN: usize = 50;
@@ -62,6 +67,39 @@ pub fn pasted(text: &str, cwd: &Path) -> Option<PathBuf> {
     let trimmed = text.trim();
     let bare = trimmed.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap_or(trimmed);
     (!bare.is_empty() && !bare.contains('\n')).then(|| cwd.join(bare)).filter(|path| path.is_file())
+}
+
+const MEDIA_TYPES: [(&str, &str); 11] = [
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/gif", "gif"),
+    ("image/webp", "webp"),
+    ("audio/mpeg", "mp3"),
+    ("audio/mp3", "mp3"),
+    ("audio/wav", "wav"),
+    ("audio/x-wav", "wav"),
+    ("audio/ogg", "ogg"),
+    ("audio/webm", "webm"),
+    ("audio/flac", "flac"),
+];
+
+pub fn saved_media(data: &str, mime: &str) -> Option<PathBuf> {
+    let essence = mime.split(';').next()?.trim().to_ascii_lowercase();
+    let extension = MEDIA_TYPES.iter().find(|(known, _)| *known == essence)?.1;
+    let bytes = STANDARD.decode(data).ok()?;
+    let folder = config::media_dir()?;
+    std::fs::create_dir_all(&folder).ok()?;
+    let digest: String = Sha256::digest(&bytes).iter().take(12).map(|byte| format!("{byte:02x}")).collect();
+    let path = folder.join(format!("{digest}.{extension}"));
+    if !path.exists() {
+        std::fs::write(&path, &bytes).ok()?;
+    }
+    Some(path)
+}
+
+pub fn file_uri(path: &Path) -> String {
+    let text = path.display().to_string().replace('\\', "/");
+    if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
 }
 
 pub fn image_type(path: &Path) -> Option<&'static str> {
