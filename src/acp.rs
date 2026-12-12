@@ -1,5 +1,6 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v1::{
     AgentRequest, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAction,
@@ -52,13 +53,56 @@ pub struct Agent {
     rpc: Arc<Rpc>,
     pub info: InitializeResponse,
     pub terminals: Arc<Terminals>,
+    roots: Arc<Roots>,
+}
+
+struct Roots {
+    folders: Vec<PathBuf>,
+    attached: Mutex<HashSet<PathBuf>>,
+}
+
+impl Roots {
+    fn new(cwd: &Path, folders: &[PathBuf]) -> Self {
+        let folders = std::iter::once(cwd).chain(folders.iter().map(PathBuf::as_path)).filter_map(|folder| std::fs::canonicalize(folder).ok()).collect();
+        Self { folders, attached: Mutex::new(HashSet::new()) }
+    }
+
+    fn attach(&self, paths: &[PathBuf]) {
+        let mut attached = self.attached.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        attached.extend(paths.iter().filter_map(|path| std::fs::canonicalize(path).ok()));
+    }
+
+    fn inside(&self, path: &Path) -> bool {
+        self.folders.iter().any(|folder| path.starts_with(folder))
+    }
+
+    fn readable(&self, path: &Path) -> Result<PathBuf> {
+        let resolved = std::fs::canonicalize(path)?;
+        let attached = self.attached.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&resolved);
+        if attached || self.inside(&resolved) { Ok(resolved) } else { Err(outside(path)) }
+    }
+
+    fn writable(&self, path: &Path) -> Result<PathBuf> {
+        let existing = path.ancestors().find(|ancestor| ancestor.symlink_metadata().is_ok()).ok_or_else(|| outside(path))?;
+        let rest = path.strip_prefix(existing)?;
+        if !path.is_absolute() || rest.components().any(|part| !matches!(part, Component::Normal(_))) {
+            return Err(outside(path));
+        }
+        let resolved = std::fs::canonicalize(existing)?.join(rest);
+        if self.inside(&resolved) { Ok(resolved) } else { Err(outside(path)) }
+    }
+}
+
+fn outside(path: &Path) -> anyhow::Error {
+    anyhow!("{} is outside the folders this session may use", path.display())
 }
 
 impl Agent {
-    pub async fn start(command: &[String], cwd: &Path, env: &[(String, String)], events: mpsc::UnboundedSender<Event>) -> Result<Arc<Self>> {
+    pub async fn start(command: &[String], cwd: &Path, folders: &[PathBuf], env: &[(String, String)], events: mpsc::UnboundedSender<Event>) -> Result<Arc<Self>> {
         let (rpc, incoming) = Rpc::spawn(command, cwd, env)?;
         let terminals = Arc::new(Terminals::default());
-        tokio::spawn(serve(rpc.clone(), incoming, terminals.clone(), events));
+        let roots = Arc::new(Roots::new(cwd, folders));
+        tokio::spawn(serve(rpc.clone(), incoming, terminals.clone(), roots.clone(), events));
         let capabilities = ClientCapabilities::new()
             .fs(FileSystemCapabilities::new().read_text_file(true).write_text_file(true))
             .terminal(true);
@@ -66,7 +110,7 @@ impl Agent {
             .client_capabilities(capabilities)
             .client_info(Implementation::new(CLIENT_NAME, CLIENT_VERSION));
         let info = rpc.request("initialize", &request).await?;
-        Ok(Arc::new(Self { rpc, info, terminals }))
+        Ok(Arc::new(Self { rpc, info, terminals, roots }))
     }
 
     pub fn can_list(&self) -> bool {
@@ -104,6 +148,8 @@ impl Agent {
             let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
             ContentBlock::ResourceLink(ResourceLink::new(name, file_uri(path)))
         };
+        self.roots.attach(&files);
+        self.roots.attach(&images);
         let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
         for path in &images {
             if let (true, Some(mime), Ok(bytes)) = (self.takes_images(), files::image_type(path), fs::read(path).await) {
@@ -134,7 +180,7 @@ impl Agent {
     }
 }
 
-async fn serve(rpc: Arc<Rpc>, mut incoming: mpsc::UnboundedReceiver<Incoming>, terminals: Arc<Terminals>, events: mpsc::UnboundedSender<Event>) {
+async fn serve(rpc: Arc<Rpc>, mut incoming: mpsc::UnboundedReceiver<Incoming>, terminals: Arc<Terminals>, roots: Arc<Roots>, events: mpsc::UnboundedSender<Event>) {
     while let Some(message) = incoming.recv().await {
         match message {
             Incoming::Notification { method, params } => {
@@ -145,8 +191,8 @@ async fn serve(rpc: Arc<Rpc>, mut incoming: mpsc::UnboundedReceiver<Incoming>, t
                 }
             }
             Incoming::Request { id, method, params } => {
-                let (rpc, terminals, events) = (rpc.clone(), terminals.clone(), events.clone());
-                tokio::spawn(async move { answer(&rpc, id, &method, &params, &terminals, &events).await });
+                let (rpc, terminals, roots, events) = (rpc.clone(), terminals.clone(), roots.clone(), events.clone());
+                tokio::spawn(async move { answer(&rpc, id, &method, &params, &terminals, &roots, &events).await });
             }
             Incoming::Closed => {
                 let _ = events.send(Event::Closed);
@@ -156,7 +202,7 @@ async fn serve(rpc: Arc<Rpc>, mut incoming: mpsc::UnboundedReceiver<Incoming>, t
     }
 }
 
-async fn answer(rpc: &Rpc, id: Value, method: &str, params: &Value, terminals: &Terminals, events: &mpsc::UnboundedSender<Event>) {
+async fn answer(rpc: &Rpc, id: Value, method: &str, params: &Value, terminals: &Terminals, roots: &Roots, events: &mpsc::UnboundedSender<Event>) {
     let request = match AgentRequest::from_method_and_params(method, params) {
         Ok(request) => request,
         Err(error) => {
@@ -171,8 +217,8 @@ async fn answer(rpc: &Rpc, id: Value, method: &str, params: &Value, terminals: &
             let outcome = outcome.await.unwrap_or(RequestPermissionOutcome::Cancelled);
             rpc.respond(id, Ok(RequestPermissionResponse::new(outcome)))
         }
-        AgentRequest::ReadTextFileRequest(request) => rpc.respond(id, read_file(&request).await),
-        AgentRequest::WriteTextFileRequest(request) => rpc.respond(id, write_file(&request).await),
+        AgentRequest::ReadTextFileRequest(request) => rpc.respond(id, read_file(&request, roots).await),
+        AgentRequest::WriteTextFileRequest(request) => rpc.respond(id, write_file(&request, roots).await),
         AgentRequest::CreateTerminalRequest(request) => rpc.respond(id, terminals.create(request).await),
         AgentRequest::TerminalOutputRequest(request) => rpc.respond(id, terminals.output(&request.terminal_id)),
         AgentRequest::WaitForTerminalExitRequest(request) => {
@@ -189,8 +235,8 @@ async fn answer(rpc: &Rpc, id: Value, method: &str, params: &Value, terminals: &
     };
 }
 
-async fn read_file(request: &ReadTextFileRequest) -> Result<ReadTextFileResponse> {
-    let text = fs::read_to_string(&request.path).await?;
+async fn read_file(request: &ReadTextFileRequest, roots: &Roots) -> Result<ReadTextFileResponse> {
+    let text = fs::read_to_string(roots.readable(&request.path)?).await?;
     let start = request.line.map_or(0, |line| line.saturating_sub(1) as usize);
     let content = match request.limit {
         Some(limit) => text.lines().skip(start).take(limit as usize).collect::<Vec<_>>().join("\n"),
@@ -200,11 +246,12 @@ async fn read_file(request: &ReadTextFileRequest) -> Result<ReadTextFileResponse
     Ok(ReadTextFileResponse::new(content))
 }
 
-async fn write_file(request: &WriteTextFileRequest) -> Result<WriteTextFileResponse> {
-    if let Some(parent) = request.path.parent() {
+async fn write_file(request: &WriteTextFileRequest, roots: &Roots) -> Result<WriteTextFileResponse> {
+    let path = roots.writable(&request.path)?;
+    if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).await?;
     }
-    fs::write(&request.path, &request.content).await?;
+    fs::write(roots.writable(&path)?, &request.content).await?;
     Ok(WriteTextFileResponse::default())
 }
 
@@ -227,4 +274,64 @@ pub fn absolute(path: PathBuf) -> PathBuf {
 fn file_uri(path: &Path) -> String {
     let text = path.display().to_string().replace('\\', "/");
     if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("cconnect-acp-roots-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("work/sub")).unwrap();
+        std::fs::create_dir_all(folder.join("shared")).unwrap();
+        std::fs::create_dir_all(folder.join("other")).unwrap();
+        std::fs::write(folder.join("work/sub/a.txt"), "a").unwrap();
+        std::fs::write(folder.join("other/secret.txt"), "s").unwrap();
+        folder
+    }
+
+    #[test]
+    fn reads_only_inside_the_folders_or_attached_files() {
+        let base = scratch("read");
+        let roots = Roots::new(&base.join("work"), &[base.join("shared")]);
+        assert!(roots.readable(&base.join("work/sub/a.txt")).is_ok());
+        assert!(roots.readable(&base.join("other/secret.txt")).is_err());
+        assert!(roots.readable(&base.join("work/../other/secret.txt")).is_err());
+        roots.attach(&[base.join("other/secret.txt")]);
+        assert!(roots.readable(&base.join("other/secret.txt")).is_ok());
+    }
+
+    #[test]
+    fn writes_only_inside_the_folders() {
+        let base = scratch("write");
+        let roots = Roots::new(&base.join("work"), &[base.join("shared")]);
+        assert!(roots.writable(&base.join("work/new/b.txt")).is_ok());
+        assert!(roots.writable(&base.join("shared/c.txt")).is_ok());
+        assert!(roots.writable(&base.join("other/d.txt")).is_err());
+        assert!(roots.writable(&base.join("work/new/../../other/e.txt")).is_err());
+        roots.attach(&[base.join("other/secret.txt")]);
+        assert!(roots.writable(&base.join("other/secret.txt")).is_err());
+    }
+
+    #[cfg(unix)]
+    fn link(target: &Path, at: &Path, _folder: bool) {
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn link(target: &Path, at: &Path, folder: bool) {
+        if folder { std::os::windows::fs::symlink_dir(target, at).unwrap() } else { std::os::windows::fs::symlink_file(target, at).unwrap() }
+    }
+
+    #[test]
+    fn a_link_out_of_the_folders_is_refused() {
+        let base = scratch("link");
+        let roots = Roots::new(&base.join("work"), &[]);
+        link(&base.join("other/missing.txt"), &base.join("work/dangling"), false);
+        link(&base.join("other"), &base.join("work/out"), true);
+        assert!(roots.writable(&base.join("work/dangling")).is_err());
+        assert!(roots.writable(&base.join("work/out/f.txt")).is_err());
+        assert!(roots.readable(&base.join("work/out/secret.txt")).is_err());
+    }
 }

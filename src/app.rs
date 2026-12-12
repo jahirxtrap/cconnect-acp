@@ -184,6 +184,7 @@ struct Turn {
 pub struct App {
     tx: mpsc::UnboundedSender<Msg>,
     cwd: PathBuf,
+    folders: Vec<PathBuf>,
     cwd_label: String,
     screen: Screen,
     agents: HashMap<String, Arc<Agent>>,
@@ -268,6 +269,7 @@ pub async fn run(
     launch: Option<Launch>,
     open: Open,
     cwd: PathBuf,
+    folders: Vec<PathBuf>,
     theme: Theme,
     fullscreen: bool,
     config: &Config,
@@ -286,6 +288,7 @@ pub async fn run(
         tx,
         cwd_label: home_relative(&cwd),
         cwd,
+        folders,
         screen,
         agents: HashMap::new(),
         launch: None,
@@ -1042,8 +1045,9 @@ impl App {
             }
         });
         let cwd = self.cwd.clone();
+        let folders = self.folders.clone();
         self.send_task(async move {
-            let started = Agent::start(&launch.command, &cwd, &launch.env, events).await;
+            let started = Agent::start(&launch.command, &cwd, &folders, &launch.env, events).await;
             Msg::Started(launch, started.map_err(described))
         });
     }

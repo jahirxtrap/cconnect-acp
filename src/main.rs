@@ -67,6 +67,8 @@ struct Cli {
     mode: Option<String>,
     #[arg(long = "option", value_name = "ID=VALUE", value_parser = variable, help = "Start new sessions with this option when the agent offers it")]
     options: Vec<(String, String)>,
+    #[arg(long = "allow-dir", value_name = "DIR", help = "Let the agent read and write files in this folder too")]
+    allow_dirs: Vec<PathBuf>,
     #[arg(last = true, value_name = "COMMAND", help = "Run any ACP agent command, without the registry")]
     run: Vec<String>,
 }
@@ -165,7 +167,7 @@ fn main() -> ExitCode {
     let outcome = current_dir()
         .map(|folder| acp::absolute(cli.cwd.unwrap_or(folder)))
         .map_err(Error::from)
-        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, theme, fullscreen, &config, fixed, Chosen { mode: cli.mode, options: cli.options, name: cli.name, color: cli.color })))
+        .and_then(|cwd| Runtime::new()?.block_on(app::run(launch, open, cwd, cli.allow_dirs, theme, fullscreen, &config, fixed, Chosen { mode: cli.mode, options: cli.options, name: cli.name, color: cli.color })))
         .map(|()| ExitCode::SUCCESS);
     cli::result(&printer, outcome)
 }
