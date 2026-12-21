@@ -44,6 +44,9 @@ shell-words = "1.1.1"
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 arboard = { version = "3.7.0", default-features = false }
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = true
 codegen-units = 1
