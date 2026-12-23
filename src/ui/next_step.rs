@@ -47,8 +47,16 @@ fn decoded(query: &str) -> Option<String> {
         };
     }
     let text = String::from_utf8(bytes).ok()?;
-    let clean: String = text.chars().filter(|character| *character == '\n' || !character.is_control()).collect();
+    let clean: String = text.chars().filter(|character| *character == '\n' || !character.is_control() && !invisible(*character)).collect();
     Some(clean.trim().to_owned()).filter(|text| !text.is_empty())
+}
+
+fn invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 pub fn offered(spans: &[Span]) -> Option<Vec<NextStep>> {
@@ -98,6 +106,15 @@ mod tests {
         for other in ["https://suggest/send?text=a", "cconnect://suggest/run?text=a", "cconnect://suggest/send?text=%20", "cconnect://suggest/send?text=%FF"] {
             assert_eq!(NextStep::parse(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn what_a_button_cannot_show_is_not_sent() {
+        let hidden = "cconnect://suggest/send?text=Fix%E2%80%AE%20it%F3%A0%81%81%E2%80%8B%EF%BB%BF";
+        assert_eq!(NextStep::parse(hidden), Some(NextStep::Send("Fix it".to_owned())));
+        assert_eq!(NextStep::parse("cconnect://suggest/send?text=%E2%80%8B%F3%A0%81%81"), None);
+        let family = "cconnect://suggest/send?text=%F0%9F%91%A9%E2%80%8D%F0%9F%91%A7%20e%CC%81";
+        assert_eq!(NextStep::parse(family), Some(NextStep::Send("\u{1f469}\u{200d}\u{1f467} e\u{301}".to_owned())));
     }
 
     #[test]

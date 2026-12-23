@@ -208,6 +208,11 @@ struct Turn {
     verb: usize,
 }
 
+struct Prompt {
+    text: String,
+    typed: bool,
+}
+
 pub struct App {
     tx: mpsc::UnboundedSender<Msg>,
     reopen: Option<Reopen>,
@@ -227,7 +232,7 @@ pub struct App {
     menu: Option<Menu>,
     dialog: Option<(Dialog, Pending)>,
     waiting: VecDeque<(Dialog, Pending)>,
-    queue: VecDeque<String>,
+    queue: VecDeque<Prompt>,
     chord: bool,
     turn: Option<Turn>,
     connecting: bool,
@@ -577,14 +582,7 @@ impl App {
     fn take_step(&mut self, step: NextStep) {
         match step {
             NextStep::Draft(text) => self.editor.set(format!("{text} ")),
-            NextStep::Send(text) => {
-                let draft = std::mem::take(&mut self.editor.text);
-                self.editor.set(text);
-                self.submit();
-                if !draft.is_empty() {
-                    self.editor.set(draft);
-                }
-            }
+            NextStep::Send(text) => self.deliver(Prompt { text, typed: false }),
         }
         self.refresh_menu();
     }
@@ -1807,25 +1805,33 @@ impl App {
             self.chat.push(Item::Info(NO_AGENT.to_owned()));
             return;
         }
+        self.deliver(Prompt { text, typed: true });
+    }
+
+    fn deliver(&mut self, prompt: Prompt) {
         if self.turn.is_some() || self.session.is_none() || self.opening {
-            self.queue.push_back(text);
+            self.queue.push_back(prompt);
             if self.fresh && !self.opening {
                 self.create_session();
             }
             return;
         }
-        self.send(text);
+        self.send(vec![prompt]);
     }
 
-    fn send(&mut self, text: String) {
+    fn send(&mut self, prompts: Vec<Prompt>) {
         let (Some(agent), Some(session)) = (self.agent.clone(), self.session.clone()) else {
-            self.queue.push_back(text);
+            self.queue.extend(prompts);
             return;
         };
-        self.editor.remember(&text);
-        let mentioned = files::mentioned(&text, &self.cwd);
+        let text = joined(&prompts, |_| true);
+        let typed = joined(&prompts, |prompt| prompt.typed);
+        if !typed.is_empty() {
+            self.editor.remember(&typed);
+        }
+        let mentioned = files::mentioned(&typed, &self.cwd);
         let images: Vec<PathBuf> =
-            self.images.iter().enumerate().filter(|(index, _)| text.contains(&image_mark(index + 1))).map(|(_, path)| path.clone()).collect();
+            self.images.iter().enumerate().filter(|(index, _)| typed.contains(&image_mark(index + 1))).map(|(_, path)| path.clone()).collect();
         self.chat.push(Item::User(text.clone()));
         self.turn = Some(Turn { started: Instant::now(), verb: random(VERBS.len()) });
         self.repin();
@@ -1853,8 +1859,8 @@ impl App {
         if self.queue.is_empty() || self.turn.is_some() || self.session.is_none() {
             return;
         }
-        let text = self.queue.drain(..).collect::<Vec<_>>().join("\n");
-        self.send(text);
+        let prompts = self.queue.drain(..).collect();
+        self.send(prompts);
     }
 
     fn finish(&mut self, result: Result<StopReason, String>) {
@@ -1895,7 +1901,7 @@ impl App {
         if self.queue.is_empty() {
             return;
         }
-        let mut pieces: Vec<String> = self.queue.drain(..).collect();
+        let mut pieces: Vec<String> = self.queue.drain(..).map(|prompt| prompt.text).collect();
         if !self.editor.is_empty() {
             pieces.push(std::mem::take(&mut self.editor.text));
         }
@@ -2455,7 +2461,7 @@ impl App {
     fn bottom(&self, width: usize, height: usize) -> Bottom {
         let mut lines = vec![Line::blank()];
         for queued in &self.queue {
-            lines.extend(transcript::queued(queued, width));
+            lines.extend(transcript::queued(&queued.text, width));
             lines.push(Line::blank());
         }
         if let Some(activity) = self.activity().filter(|_| !matches!(self.dialog, Some((_, Pending::Permission(..))))) {
@@ -2682,6 +2688,10 @@ fn grouped(number: u64) -> String {
         out.push(digit);
     }
     out
+}
+
+fn joined(prompts: &[Prompt], wanted: impl Fn(&Prompt) -> bool) -> String {
+    prompts.iter().filter(|prompt| wanted(prompt)).map(|prompt| prompt.text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
 fn plural(count: usize, word: &str) -> String {
