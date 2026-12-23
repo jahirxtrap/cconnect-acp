@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::iter;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -40,6 +41,7 @@ use crate::ui::dialog::{Choice, Dialog};
 use crate::history;
 use crate::ui::editor::{Editor, Searched, inserts, prompt_rule, rule};
 use crate::ui::menu::{Menu, Suggestion};
+use crate::ui::next_step::{self, NextStep};
 use crate::ui::screen::{Cursor, Screen, Wipe};
 use crate::ui::scroll::{Clicks, Point, Selection, Unit, Wheel};
 use crate::ui::settings::{Entry as Setting, Outcome as SettingsOutcome, Page, Settings, Tab as SettingsTab, Value};
@@ -249,6 +251,8 @@ pub struct App {
     top: Option<usize>,
     divider: Option<usize>,
     hover: Option<Target>,
+    step_hover: Option<(Range<usize>, NextStep)>,
+    step_pressed: Option<NextStep>,
     selection: Option<Selection>,
     wheel: Wheel,
     clicks: Clicks,
@@ -356,6 +360,8 @@ pub async fn run(
         top: None,
         divider: None,
         hover: None,
+        step_hover: None,
+        step_pressed: None,
         selection: None,
         wheel: Wheel::default(),
         clicks: Clicks::default(),
@@ -522,6 +528,7 @@ impl App {
             MouseEventKind::Down(_) => self.clicks.forget(),
             MouseEventKind::Moved => {
                 self.hover = self.target(column, row);
+                self.step_hover = self.step_at(column, row).map(|step| (self.step_rows(step, row), step.clone()));
                 let item = self.frame_menu.iter().find(|(shown, _)| *shown == row).map(|(_, item)| *item);
                 if let Some(menu) = self.menu.as_mut() {
                     menu.hover = item;
@@ -551,7 +558,39 @@ impl App {
         (!self.opened.contains(&start) && !self.line_at(at)?.blank_at(column)).then_some(Target::Item(start))
     }
 
+    fn step_at(&self, column: usize, row: usize) -> Option<&NextStep> {
+        let covered = self.frame_menu.iter().any(|(shown, _)| *shown == row);
+        let asking = self.dialog.is_some() || self.panel.is_some() || self.settings.is_some() || self.editor.searching().is_some();
+        if covered || asking || row >= self.frame_rows || matches!(self.target(column, row), Some(Target::Pill | Target::Sticky)) {
+            return None;
+        }
+        self.line_at(self.frame_top + row)?.step_at(column)
+    }
+
+    fn step_rows(&self, step: &NextStep, row: usize) -> Range<usize> {
+        let same = |row: &usize| self.line_at(*row).is_some_and(|line| line.spans.iter().any(|span| span.step.as_ref() == Some(step)));
+        let at = self.frame_top + row;
+        let above = (0..at).rev().take_while(same).count();
+        at - above..at + (at..).take_while(same).count()
+    }
+
+    fn take_step(&mut self, step: NextStep) {
+        match step {
+            NextStep::Draft(text) => self.editor.set(format!("{text} ")),
+            NextStep::Send(text) => {
+                let draft = std::mem::take(&mut self.editor.text);
+                self.editor.set(text);
+                self.submit();
+                if !draft.is_empty() {
+                    self.editor.set(draft);
+                }
+            }
+        }
+        self.refresh_menu();
+    }
+
     fn press(&mut self, column: usize, row: usize) {
+        self.step_pressed = self.step_at(column, row).cloned();
         if let Some(&(_, item)) = self.frame_menu.iter().find(|(shown, _)| *shown == row) {
             if let Some(menu) = self.menu.as_mut() {
                 menu.pick(item);
@@ -625,6 +664,10 @@ impl App {
         }
         if row >= self.frame_rows {
             return;
+        }
+        let pressed = self.step_pressed.take();
+        if let Some(step) = pressed.filter(|step| self.step_at(column, row) == Some(step)) {
+            return self.take_step(step);
         }
         let at = self.frame_top + row;
         if let (Some(origin), Some(_)) = (self.origin_at(at), self.line_at(at).filter(|line| !line.blank_at(column))) {
@@ -853,6 +896,9 @@ impl App {
             && !self.opened.contains(&start)
         {
             line = line.brightened();
+        }
+        if let Some((_, step)) = self.step_hover.as_ref().filter(|(rows, _)| rows.contains(&row)) {
+            line = next_step::pointed(line, step);
         }
         if let (Some((from, to)), Some(base)) = (selected, self.base_row(row))
             && (from.row..=to.row).contains(&base)

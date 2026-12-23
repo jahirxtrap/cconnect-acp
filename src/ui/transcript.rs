@@ -199,7 +199,7 @@ fn item(entry: &Entry, view: &View) -> Vec<Line> {
         Item::Notice(text) => wrap(&[Span::new(text, WARNING)], width, &[Span::new("⚠ ", WARNING)], &[Span::plain(INDENT)]),
         Item::User(text) => user(text, width),
         Item::Agent(text) => {
-            markdown::render(text, width, &[Span::new(BULLET, Style::new().fg(Role::Text))], &[Span::plain(INDENT)])
+            markdown::reply(text, width, &[Span::new(BULLET, Style::new().fg(Role::Text))], &[Span::plain(INDENT)], view.collapsed)
         }
         Item::Thought(entry) => thought(entry, view),
         Item::Tool(call) => tool(call, view),

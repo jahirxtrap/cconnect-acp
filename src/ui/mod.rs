@@ -4,6 +4,7 @@ pub mod editor;
 pub mod highlight;
 pub mod markdown;
 pub mod menu;
+pub mod next_step;
 pub mod panel;
 pub mod screen;
 pub mod scroll;

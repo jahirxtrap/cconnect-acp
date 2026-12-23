@@ -2,6 +2,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Par
 use unicode_width::UnicodeWidthStr;
 
 use super::highlight::highlight;
+use super::next_step::{self, NextStep};
 use super::style::{Role, Style};
 use super::text::{Line, Span, web_links, wrap};
 
@@ -9,10 +10,14 @@ const QUOTE: &str = "▎ ";
 const RULE_WIDTH: usize = 40;
 
 pub fn render(source: &str, width: usize, first: &[Span], rest: &[Span]) -> Vec<Line> {
+    reply(source, width, first, rest, false)
+}
+
+pub fn reply(source: &str, width: usize, first: &[Span], rest: &[Span], buttons: bool) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
     let mut leading = first.to_vec();
     let indent = rest.iter().map(Span::width).sum::<usize>();
-    let mut state = State::default();
+    let mut state = State { buttons, ..State::default() };
     for event in Parser::new_ext(source, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
         let Some((block, gap)) = state.feed(event) else { continue };
         if gap && !out.is_empty() {
@@ -36,6 +41,7 @@ enum Block {
     Text { spans: Vec<Span>, first: String, rest: String },
     Code(Vec<String>, Option<String>),
     Table(Rows, Vec<Alignment>),
+    Steps(Vec<NextStep>),
 }
 
 impl Block {
@@ -46,6 +52,7 @@ impl Block {
                 lines.iter().flat_map(|line| wrap(&highlight(line, language.as_deref()), width, &[], &[])).collect()
             }
             Block::Table(rows, alignments) => table(&rows, &alignments),
+            Block::Steps(steps) => next_step::buttons(&steps, width),
         }
     }
 }
@@ -62,6 +69,7 @@ struct State {
     code: Option<String>,
     language: Option<String>,
     table: Option<(Rows, Vec<Alignment>)>,
+    buttons: bool,
 }
 
 impl State {
@@ -92,6 +100,10 @@ impl State {
             }
         }
         let gap = !in_list || self.items_seen == 1;
+        let buttons = self.buttons && self.lists.is_empty() && self.quote == 0;
+        if let Some(steps) = buttons.then(|| next_step::offered(&spans)).flatten() {
+            return Some((Block::Steps(steps), gap));
+        }
         Some((Block::Text { spans, first, rest }, gap))
     }
 

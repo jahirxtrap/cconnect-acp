@@ -3,6 +3,7 @@ use std::path::Path;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::next_step::NextStep;
 use super::style::{Role, Style};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -10,11 +11,17 @@ pub struct Span {
     pub text: String,
     pub style: Style,
     pub link: Option<String>,
+    pub step: Option<NextStep>,
 }
 
 impl Span {
     pub fn new(text: impl Into<String>, style: Style) -> Self {
-        Self { text: text.into(), style, link: None }
+        Self { text: text.into(), style, link: None, step: None }
+    }
+
+    pub fn offering(mut self, step: NextStep) -> Self {
+        self.step = Some(step);
+        self
     }
 
     pub fn linked(mut self, link: Option<String>) -> Self {
@@ -100,6 +107,15 @@ impl Line {
 
     pub fn blank_at(&self, column: usize) -> bool {
         self.cells().get(column).is_none_or(|cell| cell.character == Some(' '))
+    }
+
+    pub fn step_at(&self, column: usize) -> Option<&NextStep> {
+        let mut end = 0;
+        let span = self.spans.iter().find(|span| {
+            end += span.width();
+            column < end
+        });
+        span?.step.as_ref()
     }
 
     pub fn text_between(&self, from: usize, to: usize) -> String {
