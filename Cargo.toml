@@ -1,6 +1,6 @@
 [package]
 name = "cconnect-acp"
-version = "0.1.17"
+version = "0.1.18"
 edition = "2024"
 rust-version = "1.100"
 description = "Agent Client Protocol in your terminal, with the look of Claude Code"

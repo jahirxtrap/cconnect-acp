@@ -1,2 +1,1 @@
-- Messages sent while the agent works wait below the conversation as queued, as in Claude Code, with up to edit them
-- Esc stops the turn and sends what is queued, and ctrl+x ctrl+s sends it at once
+- The next steps CConnect offers show as buttons in full screen, as in Claude Code: a click sends one, or leaves it in the box to finish when it ends in "…"
